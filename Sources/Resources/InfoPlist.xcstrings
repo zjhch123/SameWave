@@ -35,23 +35,6 @@
           }
         }
       }
-    },
-    "NSSpeechRecognitionUsageDescription": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SameWave uses on-device speech recognition to transcribe meeting audio."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SameWave 使用设备端语音识别来转录会议音频。"
-          }
-        }
-      }
     }
   }
 }

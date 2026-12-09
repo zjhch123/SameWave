@@ -13,7 +13,7 @@ final class MeetingHistoryStoreTests: XCTestCase {
         let sharedConfiguration = ModelConfiguration(url: sharedStore)
         do {
             let history = try MeetingHistoryStore(configuration: sharedConfiguration)
-            let record = try history.createDraft(languagePair: .englishToEnglish)
+            let record = try history.createDraft(translateToChinese: false)
             record.userTitle = "Shared-path fixture"
             try history.save()
         }
@@ -23,7 +23,7 @@ final class MeetingHistoryStoreTests: XCTestCase {
         let id: UUID
         do {
             let history = try MeetingHistoryStore(configuration: configuration)
-            let record = try history.createDraft(languagePair: .englishToSimplifiedChinese)
+            let record = try history.createDraft(translateToChinese: true)
             id = record.id
             record.userTitle = "Persistent meeting"
             var section = Section(id: 7, speaker: .remote)
@@ -103,37 +103,84 @@ final class MeetingHistoryStoreTests: XCTestCase {
         XCTAssertThrowsError(try MeetingHistoryStore.persistentConfiguration(applicationSupportDirectory: support))
     }
 
-    func testInterruptedCumulativeHypothesesPersistInTurnOrderWithoutDuplicates() throws {
+    func testMultiSpeakerAndAcousticOffsetsPersistAcrossSyncFinishAndRestore() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToSimplifiedChinese)
+        let record = try history.createDraft(translateToChinese: true)
         let store = CaptionStore()
-        store.updateSource("The release is ready", speaker: .remote, isFinal: false, at: .now.advanced(by: .seconds(-2)))
-        store.updateSource("My reply", speaker: .mine, isFinal: false)
+
+        var s0 = Section(id: 0, speaker: .remote(label: "S1"))
+        s0.segmentID = 0
+        s0.startOffsetSec = 0.0
+        s0.endOffsetSec = 1.4
+        s0.committedSource = ["The release is ready."]
+        s0.committedTarget = "版本已经准备好了。"
+        s0.targetText = "版本已经准备好了。"
+        s0.contentState = .sealed
+        s0.translationState = .done
+
+        var s1 = Section(id: 1, speaker: .mine)
+        s1.segmentID = 1
+        s1.startOffsetSec = 1.6
+        s1.endOffsetSec = 2.4
+        s1.committedSource = ["My reply."]
+        s1.committedTarget = "我的回复。"
+        s1.targetText = "我的回复。"
+        s1.contentState = .sealed
+        s1.translationState = .done
+
+        var s2 = Section(id: 2, speaker: .remote(label: "S2"))
+        s2.segmentID = 2
+        s2.startOffsetSec = 4.2
+        s2.endOffsetSec = 5.5
+        s2.committedSource = ["Let's review Monday."]
+        s2.committedTarget = "我们周一复审。"
+        s2.targetText = "我们周一复审。"
+        s2.contentState = .sealed
+        s2.translationState = .done
+
+        store.upsert(s0)
+        store.upsert(s1)
         try history.sync(record: record, sections: store.sections, endedAt: .now)
-        store.updateSource("The release is ready for review", speaker: .remote, isFinal: false)
-        try history.sync(record: record, sections: store.sections, endedAt: .now)
-        store.updateSource("The release was ready for review.", speaker: .remote, isFinal: true)
-        store.updateSource("My reply continues", speaker: .mine, isFinal: false, at: .now.advanced(by: .seconds(2)))
-        store.endTurn(.remote)
-        store.endTurn(.mine)
+        let firstRowID = try XCTUnwrap(record.lines.first { $0.sectionId == 0 }).persistentModelID
+
+        store.upsert(s2)
         try history.finish(record, sections: store.sections, endedAt: .now)
+
         let lines = record.lines.sorted { $0.orderIndex < $1.orderIndex }
-        XCTAssertEqual(lines.map(\.sectionId), [0, 1, 2, 3])
-        XCTAssertEqual(lines.map(\.sourceText), ["The release was ready", "My reply", "for review.", "continues"])
-        XCTAssertEqual(lines.map(\.isMine), [false, true, false, true])
+        XCTAssertEqual(lines.map(\.sectionId), [0, 1, 2])
+        XCTAssertEqual(lines.map(\.segmentId), [0, 1, 2])
+        XCTAssertEqual(lines.map(\.speaker), ["S1", "me", "S2"])
+        XCTAssertEqual(lines.map(\.startOffsetSec), [0.0, 1.6, 4.2])
+        XCTAssertEqual(lines.map(\.endOffsetSec), [1.4, 2.4, 5.5])
+        XCTAssertEqual(lines[0].persistentModelID, firstRowID)
         XCTAssertEqual(record.meetingStatus, .ended)
+
+        let restored = CaptionStore()
+        restored.restore(sections: lines.map {
+            (id: $0.sectionId, speaker: $0.speakerIdentity,
+             source: $0.sourceText, target: $0.targetText, startedAt: $0.spokenAt,
+             segmentID: $0.segmentId, startOffsetSec: $0.startOffsetSec, endOffsetSec: $0.endOffsetSec)
+        })
+        XCTAssertEqual(restored.sections.map(\.speaker), [.remote(label: "S1"), .mine, .remote(label: "S2")])
+        XCTAssertEqual(restored.sections.map(\.segmentID), [0, 1, 2])
+        XCTAssertEqual(restored.nextSectionID, 3)
+
+        // Saved history uses the exact same segmentId + acoustic paragraph grouping as live captions.
+        let historyTranscript = HistoryTranscript(record: record)
+        XCTAssertEqual(historyTranscript.paragraphs.map(\.sectionIDs), [[0], [1], [2]])
+        XCTAssertEqual(historyTranscript.paragraphs.map(\.speaker), [.remote(label: "S1"), .mine, .remote(label: "S2")])
+
         let markdown = TranscriptExporter.markdown(record: record)
-        XCTAssertTrue(markdown.contains("**1. [\(lines[0].timeText)] Other party:** The release was ready"))
-        XCTAssertTrue(markdown.contains("**2. [\(lines[1].timeText)] Me:** My reply"))
-        XCTAssertTrue(markdown.contains("**3. [\(lines[2].timeText)] Other party:** for review."))
-        XCTAssertTrue(markdown.contains("**4. [\(lines[3].timeText)] Me:** continues"))
+        XCTAssertTrue(markdown.contains("**1. [\(lines[0].timeText)] S1:** 版本已经准备好了。"))
+        XCTAssertTrue(markdown.contains("**2. [\(lines[1].timeText)] Me:** 我的回复。"))
+        XCTAssertTrue(markdown.contains("**3. [\(lines[2].timeText)] S2:** 我们周一复审。"))
     }
 
     func testSyncUpsertsBySectionIDAndDeletesPrunedLines() throws {
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
         let history = try MeetingHistoryStore(configuration: configuration)
         let record = try history.createDraft(
-            languagePair: .englishToSimplifiedChinese
+            translateToChinese: true
         )
 
         var first = Section(id: 10, speaker: .remote)
@@ -151,67 +198,11 @@ final class MeetingHistoryStoreTests: XCTestCase {
         XCTAssertEqual(record.lines[0].targetText, "你好")
     }
 
-    func testCaptionPromotionAndFinalizationUpsertTheSameHistoryRows() throws {
-        let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToSimplifiedChinese)
-        let store = CaptionStore()
-        store.updateSource("We ship Friday.", speaker: .remote, isFinal: false)
-        let generation = try XCTUnwrap(store.beginTranslation(id: 0))
-        store.applyTranslation("我们周五发布。", id: 0, generation: generation)
-        try history.sync(record: record, sections: store.sections, endedAt: .now)
-        let firstRowID = try XCTUnwrap(record.lines.first).persistentModelID
-        store.commitReadyDrafts(at: .now.advanced(by: .seconds(1)))
-        store.updateSource("We ship Friday. Please notify everyone.", speaker: .remote, isFinal: false)
-        try history.sync(record: record, sections: store.sections, endedAt: .now)
-        store.updateSource("We ship Friday. Please notify everyone.", speaker: .remote, isFinal: true)
-        try history.finish(record, sections: store.sections, endedAt: .now)
-
-        let lines = record.lines.sorted { $0.orderIndex < $1.orderIndex }
-        XCTAssertEqual(lines.map(\.sectionId), [0, 1])
-        XCTAssertEqual(lines.map(\.sourceText), ["We ship Friday.", "Please notify everyone."])
-        XCTAssertEqual(lines[0].persistentModelID, firstRowID)
-        XCTAssertEqual(lines[0].targetText, "我们周五发布。")
-        let restored = CaptionStore()
-        restored.restore(sections: lines.map {
-            (id: $0.sectionId, speaker: $0.isMine ? .mine : .remote,
-             source: $0.sourceText, target: $0.targetText, startedAt: $0.spokenAt)
-        })
-        restored.updateSource("Next topic", speaker: .remote, isFinal: false)
-        XCTAssertEqual(restored.sections.map(\.id), [0, 1, 2])
-        XCTAssertEqual(restored.sections[0].targetText, "我们周五发布。")
-    }
-
-    func testLateBoundarySplitUpdatesSavedSourceAndRemovesOverlappingTranslation() throws {
-        let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToSimplifiedChinese)
-        let store = CaptionStore()
-        let start = ContinuousClock.now
-        store.updateSource("We ship Friday please notify everyone", speaker: .remote, isFinal: false, at: start)
-        let generation = try XCTUnwrap(store.beginTranslation(id: 0))
-        store.applyTranslation("我们周五发货，请通知大家", id: 0, generation: generation)
-        try history.sync(record: record, sections: store.sections, endedAt: .now)
-        let savedID = try XCTUnwrap(record.lines.first).persistentModelID
-        store.updateSource("We ship Friday. Please notify everyone", speaker: .remote, isFinal: false,
-                           at: start.advanced(by: .milliseconds(100)))
-        store.commitReadyDrafts(at: start.advanced(by: .milliseconds(800)))
-        try history.sync(record: record, sections: store.sections, endedAt: .now)
-        let lines = record.lines.sorted { $0.orderIndex < $1.orderIndex }
-        XCTAssertEqual(lines.map(\.sectionId), [0, 1])
-        XCTAssertEqual(lines.map(\.sourceText), ["We ship Friday.", "Please notify everyone"])
-        XCTAssertEqual(lines.first?.persistentModelID, savedID)
-        XCTAssertTrue(lines.allSatisfy { $0.targetText.isEmpty })
-        store.updateSource("We ship Friday. Please notify everyone.", speaker: .remote, isFinal: true)
-        try history.finish(record, sections: store.sections, endedAt: .now)
-        XCTAssertEqual(record.lines.count, 2)
-        XCTAssertEqual(TranscriptText.join(record.lines.sorted { $0.orderIndex < $1.orderIndex }.map(\.sourceText)),
-                       "We ship Friday. Please notify everyone.")
-    }
-
     func testFinishRetainsEmptyMeeting() throws {
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
         let history = try MeetingHistoryStore(configuration: configuration)
         let record = try history.createDraft(
-            languagePair: .simplifiedChineseToSimplifiedChinese
+            translateToChinese: false
         )
 
         try history.finish(record, sections: [], endedAt: .now)
@@ -221,48 +212,28 @@ final class MeetingHistoryStoreTests: XCTestCase {
         XCTAssertEqual(records.first?.meetingStatus, .ended)
     }
 
-    func testShortFinalContinuationUpdatesOnePersistentLineAcrossAutosaves() throws {
-        let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToSimplifiedChinese)
-        let store = CaptionStore()
-        store.updateSource("I'd now like", speaker: .remote, isFinal: true)
-        try history.sync(record: record, sections: store.sections, endedAt: .now)
-        let firstID = try XCTUnwrap(record.lines.first).persistentModelID
-        for fragment in ["to", "quote from", "a great speaker."] {
-            store.updateSource(fragment, speaker: .remote, isFinal: true)
-            try history.sync(record: record, sections: store.sections, endedAt: .now)
-            XCTAssertEqual(record.lines.count, 1)
-            XCTAssertEqual(record.lines.first?.persistentModelID, firstID)
-        }
-        store.updateSource("The next sentence.", speaker: .remote, isFinal: true)
-        try history.finish(record, sections: store.sections, endedAt: .now)
-        XCTAssertEqual(record.lineCount, 2)
-        XCTAssertEqual(record.lines.sorted { $0.orderIndex < $1.orderIndex }.map(\.sourceText),
-                       ["I'd now like to quote from a great speaker.", "The next sentence."])
-        XCTAssertEqual(HistoryTranscript(record: record).paragraphs.map(\.sectionIDs), [[0, 1]])
-    }
-
     func testFinishPersistsTranscriptAndEndedStatusTogether() throws {
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
         let history = try MeetingHistoryStore(configuration: configuration)
         let record = try history.createDraft(
-            languagePair: .simplifiedChineseToEnglish
+            translateToChinese: true
         )
-        var section = Section(id: 7, speaker: .remote)
+        var section = Section(id: 7, speaker: .remote(label: "S1"))
         section.committedSource = ["Finished"]
 
         try history.finish(record, sections: [section], endedAt: .now)
 
         XCTAssertEqual(record.meetingStatus, .ended)
-        XCTAssertEqual(record.languagePair, .simplifiedChineseToEnglish)
+        XCTAssertEqual(record.translateToChinese, true)
         XCTAssertEqual(record.lineCount, 1)
         XCTAssertEqual(record.lines.first?.sectionId, 7)
+        XCTAssertEqual(record.lines.first?.speaker, "S1")
     }
 
     func testAITitlePersistsAndReplacesDateWhileDateRemainsInMetadata() throws {
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
         let history = try MeetingHistoryStore(configuration: configuration)
-        let record = try history.createDraft(languagePair: .englishToSimplifiedChinese, now: Date(timeIntervalSince1970: 1_700_000_000))
+        let record = try history.createDraft(translateToChinese: true, now: Date(timeIntervalSince1970: 1_700_000_000))
 
         XCTAssertEqual(record.displayTitle, record.displayDate)
         XCTAssertEqual(record.displayMetaText, record.metaText)
@@ -284,7 +255,7 @@ final class MeetingHistoryStoreTests: XCTestCase {
         let record = MeetingRecord(
             startedAt: Date(timeIntervalSince1970: 1_700_000_000),
             endedAt: Date(timeIntervalSince1970: 1_700_000_010),
-            languagePair: .englishToSimplifiedChinese,
+            translateToChinese: true,
             lineCount: 1,
             status: .ended,
             aiTitle: "  \n "

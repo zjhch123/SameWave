@@ -122,7 +122,7 @@ final class MeetingRefinementControllerTests: XCTestCase {
 
     func testRefinementSaveFailureRestoresOnlyItsFieldsAndCanBeRetried() throws {
         let history = try Phase2Fixture.history()
-        let record = try meeting(history, name: "Original", pair: .englishToSimplifiedChinese)
+        let record = try meeting(history, name: "Original", translateToChinese: true)
         let other = try meeting(history, name: "Other")
         other.userTitle = "Unrelated pending edit"
         let data = Data(#"{"i":0,"source":"Corrected","target":"修正"}"#.utf8)
@@ -153,8 +153,8 @@ final class MeetingRefinementControllerTests: XCTestCase {
     }
 
     private func meeting(_ history: MeetingHistoryStore, name: String, count: Int = 1,
-                         needsTitle: Bool = false, pair: MeetingLanguagePair = .englishToEnglish) throws -> MeetingRecord {
-        let record = try history.createDraft(languagePair: pair)
+                         needsTitle: Bool = false, translateToChinese: Bool = false) throws -> MeetingRecord {
+        let record = try history.createDraft(translateToChinese: translateToChinese)
         record.userTitle = needsTitle ? "" : name
         let sections = (0..<count).map { index in
             var section = Section(id: index, speaker: .remote)

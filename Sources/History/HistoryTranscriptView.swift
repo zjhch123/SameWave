@@ -106,10 +106,10 @@ extension HistoryTranscript {
                 return hideSourceEcho || target.isEmpty ? section.sourceText : target
             })
             let showsSource = !hideSourceEcho && !source.isEmpty && source != primary
-            let speaker = first.speaker == .mine ? String(localized: "You") : String(localized: "Speaker")
+            let speaker = paragraph.speaker.displayLabel
             result.append(NSAttributedString(string: speaker + "  ", attributes: [
                 .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .kern: 0.5,
-                .foregroundColor: first.speaker == .mine ? NSColor(CaptionsView.accent) : meta,
+                .foregroundColor: NSColor(CaptionsView.speakerColor(for: paragraph.speaker)),
                 .paragraphStyle: headerStyle
             ]))
             result.append(NSAttributedString(string: CaptionsView.timeString(first.startedAt) + "\n", attributes: [

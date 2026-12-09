@@ -4,7 +4,7 @@ This directory is the repository's technical documentation hub, covering product
 
 ## At a glance
 
-SameWave is a native macOS app for one-on-one meetings. It treats system audio as the other participant and the microphone as you, recognizes both locally, and translates or directly displays speech according to the selected English/Simplified Chinese source and target languages. Turns become ordered Sections, sessions save incrementally to SwiftData, and optional user-configured strict JSON Schema Structured Outputs services generate insights and refined transcripts. The interface supports English and Simplified Chinese through native localization. New AI insights follow the active interface language; saved results retain their original text. Generated meeting titles, prompt source text, export templates, and documentation remain in English; meeting content retains its selected languages.
+SameWave is a native macOS app for English meetings with optional English-to-Simplified-Chinese simultaneous translation. It captures system audio and/or your microphone, runs a pure Swift 6 local 5-model pipeline (Silero VAD, Parakeet-TDT 0.6B v2 int8 with hotwords, TitaNet-small remote speaker diarization, Opus-MT CPU INT8 drafts, and Qwen3.5-2B Metal GPU incremental translation via bundled `llama-server`), displays acoustic paragraphs in both the main stage and a native floating subtitle `NSPanel`, saves sessions incrementally to SwiftData, and supports optional user-configured strict JSON Schema Structured Outputs AI insights and transcript refinement. The interface supports English and Simplified Chinese through native localization. New AI insights follow the active interface language; saved results retain their original text. Generated meeting titles, prompt source text, export templates, and documentation remain in English.
 
 ## Read by task
 
@@ -27,14 +27,16 @@ SameWave is a native macOS app for one-on-one meetings. It treats system audio a
 ```text
 .
 ├── Sources/
-│   ├── App/          # App assembly, window shell, settings navigation
+│   ├── App/          # App assembly, window shell, floating subtitle panel, settings tabs
 │   ├── AI/           # Shared AI configuration, providers, response parsing
-│   ├── Capture/      # Audio capture and recognition I/O
-│   ├── Meeting/      # Live sessions, captions, translation
-│   ├── History/      # Persistence, history UI, export
+│   ├── Capture/      # System audio, microphone discovery/capture, vocabulary storage & UI
+│   ├── Engine/       # Pure Swift 6 5-model pipeline, XCFramework wrappers, ModelManager, EngineSettings
+│   ├── Meeting/      # Live sessions, captions, acoustic paragraphing, preparation UI
+│   ├── History/      # SwiftData persistence, history UI, Markdown export
 │   ├── Insights/     # AI insights, refinement, titles, vocabulary generation
 │   ├── Shared/       # Cross-domain utilities
-│   └── Resources/    # App resources and build metadata
+│   └── Resources/    # App resources, string catalogs, Info.plist, entitlements
+├── scripts/          # XCFramework & llama-server fetch/build scripts, copy & localization audits
 ├── Tests/            # Domain state, scheduling, persistence, AI parsing tests
 ├── doc/              # This documentation set
 ├── README.md         # Entry point for users and contributors

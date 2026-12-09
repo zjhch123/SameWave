@@ -1,6 +1,5 @@
 import AppKit
 import AVFoundation
-import Speech
 import SwiftUI
 
 @main
@@ -18,6 +17,7 @@ struct SameWaveApp: App {
                     .background(TrafficLightConfigurator(headerHeight: 48))
                     .modelContainer(history.container)
                     .environment(delegate.aiSettings)
+                    .environment(delegate.floatingSubtitles)
                     .modifier(SettingsSheet())
                     .environment(delegate.settingsNavigation)
             } else {
@@ -27,12 +27,39 @@ struct SameWaveApp: App {
         }
         .windowStyle(.hiddenTitleBar)
 
-        .commands { SettingsCommands(navigation: delegate.settingsNavigation) }
+        .commands {
+            SettingsCommands(
+                navigation: delegate.settingsNavigation,
+                floatingSubtitles: delegate.floatingSubtitles
+            )
+        }
 
-        // Lightweight menu-bar icon for quick access / quit.
+        // Lightweight menu-bar icon for quick access, floating subtitle toggle/unlock, and quit.
         MenuBarExtra("SameWave", systemImage: "captions.bubble") {
             Button("Show Main Window") {
-                NSApp.activate(ignoringOtherApps: true)
+                delegate.showMainWindow()
+            }
+            Divider()
+            Button(
+                delegate.floatingSubtitles.isVisible
+                    ? String(localized: "Hide Floating Subtitles")
+                    : String(localized: "Show Floating Subtitles")
+            ) {
+                delegate.floatingSubtitles.toggle()
+            }
+            if delegate.floatingSubtitles.isVisible {
+                Button(
+                    delegate.engineSettings.overlayClickThrough
+                        ? String(localized: "Unlock Floating Subtitles")
+                        : String(localized: "Lock Floating Subtitles (Click-Through)")
+                ) {
+                    delegate.floatingSubtitles.toggleClickThrough()
+                }
+            }
+            Divider()
+            Button("Settings…") {
+                delegate.showMainWindow()
+                delegate.settingsNavigation.openSettings()
             }
             Divider()
             Button("Quit") { NSApp.terminate(nil) }
@@ -43,28 +70,60 @@ struct SameWaveApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let coordinator: CaptureCoordinator
+    let engineSettings: EngineSettings
+    let modelManager: ModelManager
+    let floatingSubtitles: FloatingSubtitlePanelController
     /// Shared persistent history store; also feeds the sidebar's @Query.
     let history: MeetingHistoryStore?
     let storageError: String?
     /// Shared AI configuration used by every AI feature.
     let aiSettings: AISettings
     let settingsNavigation: SettingsNavigation
-    /// User-managed local vocabulary for English speech recognition.
+    /// User-managed local vocabulary for English speech recognition and translation glossary.
     let speechVocabularySettings: SpeechVocabularySettings
     /// Owns personal vocabulary editing and extraction for this app session.
     let vocabularyEditor: VocabularyEditorStore
+    private var isTerminating = false
 
-    override init() {
-        let aiSettings = AISettings()
+    override convenience init() {
+        self.init(defaults: .standard)
+    }
+
+    init(defaults: UserDefaults) {
+        let aiSettings = AISettings(defaults: defaults)
         self.aiSettings = aiSettings
-        let speechVocabularySettings = SpeechVocabularySettings()
+        let speechVocabularySettings = SpeechVocabularySettings(defaults: defaults)
         self.speechVocabularySettings = speechVocabularySettings
+        let engineSettings = EngineSettings(defaults: defaults)
+        self.engineSettings = engineSettings
+        let modelManager = ModelManager(settings: engineSettings)
+        self.modelManager = modelManager
         vocabularyEditor = VocabularyEditorStore(aiSettings: aiSettings, settings: speechVocabularySettings)
-        coordinator = CaptureCoordinator(
-            speechVocabularySettings: speechVocabularySettings
+        let coordinator = CaptureCoordinator(
+            speechVocabularySettings: speechVocabularySettings,
+            engineSettings: engineSettings,
+            modelManager: modelManager,
+            defaults: defaults
         )
-        settingsNavigation = SettingsNavigation(aiSettings: aiSettings, defaultInsights: coordinator.defaultInsights,
-            vocabularyEditor: vocabularyEditor)
+        self.coordinator = coordinator
+        self.floatingSubtitles = FloatingSubtitlePanelController(
+            coordinator: coordinator,
+            settings: engineSettings,
+            onShowMainWindow: {
+                NSApp.activate(ignoringOtherApps: true)
+                for window in NSApp.windows where !(window is NSPanel) {
+                    window.makeKeyAndOrderFront(nil)
+                }
+            }
+        )
+        settingsNavigation = SettingsNavigation(
+            aiSettings: aiSettings,
+            defaultInsights: coordinator.defaultInsights,
+            vocabularyEditor: vocabularyEditor,
+            engineSettings: engineSettings,
+            modelManager: modelManager,
+            coordinator: coordinator
+        )
         do {
             history = try MeetingHistoryStore(configuration:
                 ProcessInfo.processInfo.environment["XCTestBundlePath"] != nil
@@ -89,6 +148,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func showMainWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        for window in NSApp.windows where !(window is NSPanel) {
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)   // show in Dock; app has a main window
 
@@ -98,37 +164,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Restore the last selection; interrupted meetings remain paused until resumed.
         coordinator.restoreSelection()
+        modelManager.refreshStatus()
 
-        // Pre-request speech-recognition authorization at launch (main runloop is
-        // ready here, so the system prompt appears reliably). The completion runs
-        // on a background XPC thread — keep it nonisolated (don't touch main-actor
-        // state) or Swift 6 actor-isolation checks crash.
-        if #available(macOS 26.0, *) {
-            Self.preflightSpeechAuth()
-        }
-
-        // Pre-request microphone access too (we caption the user's own voice by
-        // default). Do it slightly after launch, on the main queue, once the app
-        // is active and frontmost — requesting during the very first launch tick,
-        // before the app is foreground, can let the system prompt be swallowed.
+        // Pre-request microphone access once the app is frontmost.
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             AVCaptureDevice.requestAccess(for: .audio) { _ in }
         }
     }
 
-    /// Flush the live transcript on a clean quit so the last few seconds (since the
-    /// autosave tick) aren't lost. A crash skips this — but incremental autosave
-    /// already bounds the loss to the tick interval.
-    func applicationWillTerminate(_ notification: Notification) {
-        coordinator.persistNow()
+    /// Gracefully flush tail ASR, publish final board state, persist SwiftData, and stop `llama-server`
+    /// before macOS exits the app. Bounded by the scheduler deadline so quit never hangs.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard ProcessInfo.processInfo.environment["XCTestBundlePath"] == nil else {
+            return .terminateNow
+        }
+        return handleTerminationRequest { shouldTerminate in
+            sender.reply(toApplicationShouldTerminate: shouldTerminate)
+        }
     }
 
-    /// Kick off the speech-auth prompt from a nonisolated context so the
-    /// background completion never touches main-actor state.
-    @available(macOS 26.0, *)
-    nonisolated static func preflightSpeechAuth() {
-        SFSpeechRecognizer.requestAuthorization { _ in }
+    func handleTerminationRequest(
+        reply: @escaping @MainActor (Bool) -> Void
+    ) -> NSApplication.TerminateReply {
+        if isTerminating {
+            return .terminateLater
+        }
+        if !coordinator.isRunning && coordinator.llamaServerStatus == .stopped {
+            return coordinator.persistNow() ? .terminateNow : .terminateCancel
+        }
+        isTerminating = true
+        Task { @MainActor [weak self] in
+            guard let self else {
+                reply(true)
+                return
+            }
+            let saved = await self.coordinator.prepareForTermination(timeout: .seconds(5))
+            if saved {
+                reply(true)
+            } else {
+                self.isTerminating = false
+                reply(false)
+            }
+        }
+        return .terminateLater
+    }
+
+    /// Synchronous final fallback in case termination bypasses the async reply path.
+    func applicationWillTerminate(_ notification: Notification) {
+        coordinator.persistNow()
+        coordinator.terminateExternalProcesses()
     }
 }
 

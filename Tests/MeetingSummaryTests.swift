@@ -50,7 +50,7 @@ final class MeetingSummaryTests: XCTestCase {
 
     func testAbsentFactsRemainEmptyAndSavedPartsRemainImmutable() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let configuration = try XCTUnwrap(record.definitions.first).configuration
         let input = Phase2Fixture.input(record: record, configuration: configuration, kind: .manual)
         let parts = MeetingSummary(topics: ["Security review"], decisions: [], actionItems: [], openQuestions: [], suggestions: [])

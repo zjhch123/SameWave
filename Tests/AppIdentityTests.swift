@@ -5,7 +5,7 @@ import XCTest
 final class AppIdentityTests: XCTestCase {
     @MainActor
     func testHostedTestsUseMemoryStorageAndDoNotRestorePersonalMeetings() throws {
-        let delegate = AppDelegate()
+        let delegate = AppDelegate(defaults: Phase2Fixture.defaults(self))
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         let history = try XCTUnwrap(delegate.history)
         XCTAssertTrue(history.container.configurations.allSatisfy(\.isStoredInMemoryOnly))

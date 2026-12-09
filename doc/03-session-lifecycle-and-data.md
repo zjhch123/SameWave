@@ -46,13 +46,13 @@ End stops automatic insight work and follows the same capture/ASR/translation dr
 
 | Model | Saved content |
 |---|---|
-| `TranscriptLine` | Section ID/order, speaker, spoken date, original source/translation, additive refined variants |
+| `TranscriptLine` | Section ID/order, speaker (`me`, `remote`, `S1`, `S2`, …), spoken date, VAD `segmentId` and acoustic offsets (`startOffsetSec`, `endOffsetSec`), original source/translation, additive refined variants |
 | `MeetingDocument` | UUID, original filename, managed UTF-8 Markdown text copy, import date |
 | `MeetingVocabularyTerm` | Confirmed spelling |
 | `InsightDefinition` | Stable UUID, title, prompt, scope, automatic-update choice, creation time |
 | `InsightSnapshot` | Immutable result payload, exact input/configuration, owner, kind, request/completion dates |
 
-The meeting also stores user title, AI title, language pair, creation/recording dates, cached line count, refinement date, and glossary. A nonblank user title always wins. Save or Return commits the title in Preparation; unsaved typing is a local field draft. The saved title survives capture and reopening. Automatic title generation during refinement is skipped when the saved user title is nonblank, and a late response cannot be applied after a user title has been saved.
+The meeting also stores user title, AI title, `translateToChinese` mode (persisted in `language`), creation/recording dates, cached line count, refinement date, and glossary. A nonblank user title always wins. Save or Return commits the title in Preparation; unsaved typing is a local field draft. The saved title survives capture and reopening. Automatic title generation during refinement is skipped when the saved user title is nonblank, and a late response cannot be applied after a user title has been saved.
 
 Markdown attachments are local text copies, up to 3 MB per file and 30 MB per meeting. The original file can move or disappear. `VocabularyDocumentLoader.merging` validates and deduplicates additions for both meeting attachments and personal temporary files, preserving order and counting each distinct filename/content pair once. Changed content becomes a distinct attachment. Remove the previous attachment explicitly when replacing it. Removal preserves confirmed terms; deleting the meeting cascades through all artifacts. No document text is sent merely by attachment. Extract Vocabulary is a separate explicit AI action.
 

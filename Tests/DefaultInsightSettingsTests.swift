@@ -18,7 +18,7 @@ final class DefaultInsightSettingsTests: XCTestCase {
         let reopened = DefaultInsightSettings(defaults: defaults)
         XCTAssertTrue(try reopened.templatesForNewMeeting().isEmpty)
         let history = try Phase2Fixture.history()
-        let empty = try history.createDraft(languagePair: .englishToEnglish,
+        let empty = try history.createDraft(translateToChinese: false,
             insightTemplates: reopened.templatesForNewMeeting())
         XCTAssertTrue(empty.definitions.isEmpty)
     }
@@ -161,7 +161,7 @@ final class DefaultInsightSettingsTests: XCTestCase {
         let snapshot: InsightSnapshotValue
         do {
             let history = try MeetingHistoryStore(configuration: ModelConfiguration(url: url))
-            let record = try history.createDraft(languagePair: .englishToEnglish,
+            let record = try history.createDraft(translateToChinese: false,
                 insightTemplates: settings.templatesForNewMeeting())
             id = record.id
             definitions = record.orderedDefinitions.map(\.template)

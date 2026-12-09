@@ -1,85 +1,75 @@
 import Foundation
 
-enum Speaker: String, Codable, Hashable, Sendable {
-    case remote
-    case mine = "me"
+/// Speaker identity for a transcript section:
+/// - `.mine` = local microphone speaker (`You`)
+/// - `.remote(label: nil)` = remote speaker before diarization confirmation or when diarization is off (`Speaker`)
+/// - `.remote(label: "S1")` = diarized remote speaker (`S1`, `S2`, …)
+enum Speaker: Hashable, Sendable {
+    case mine
+    case remote(label: String?)
 
-    var persistedValue: String { rawValue }
+    static let remote = Speaker.remote(label: nil)
+
+    var isMine: Bool {
+        if case .mine = self { return true }
+        return false
+    }
+
+    var remoteLabel: String? {
+        if case .remote(let label) = self { return label }
+        return nil
+    }
+
+    var persistedValue: String {
+        switch self {
+        case .mine: "me"
+        case .remote(let label):
+            if let label = label?.trimmed, !label.isEmpty { label } else { "remote" }
+        }
+    }
+
+    /// UI display label shown in live captions, history, and the floating subtitle window.
+    var displayLabel: String {
+        switch self {
+        case .mine: String(localized: "You")
+        case .remote(let label):
+            if let label = label?.trimmed, !label.isEmpty { label } else { String(localized: "Speaker") }
+        }
+    }
+
+    /// Stable English label used in prompts and Markdown exports.
+    var exportLabel: String {
+        switch self {
+        case .mine: "Me"
+        case .remote(let label):
+            if let label = label?.trimmed, !label.isEmpty { label } else { "Other party" }
+        }
+    }
 
     init(persistedValue: String) {
-        guard let value = Self(rawValue: persistedValue) else {
-            preconditionFailure("Invalid persisted speaker: \(persistedValue)")
-        }
-        self = value
-    }
-}
-
-enum MeetingLanguage: String, CaseIterable, Codable, Identifiable, Sendable {
-    case english
-    case simplifiedChinese
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .english: "English"
-        case .simplifiedChinese: "Simplified Chinese"
-        }
-    }
-
-    /// Presentation only. Prompts use the stable English language name above.
-    var localizedLabel: String {
-        switch self {
-        case .english: String(localized: "English")
-        case .simplifiedChinese: String(localized: "Simplified Chinese")
-        }
-    }
-
-    var localeID: String {
-        switch self {
-        case .english: "en-US"
-        case .simplifiedChinese: "zh-CN"
-        }
-    }
-
-    var translationIdentifier: String {
-        switch self {
-        case .english: "en"
-        case .simplifiedChinese: "zh-Hans"
+        let trimmed = persistedValue.trimmed
+        switch trimmed {
+        case "me":
+            self = .mine
+        case "", "remote":
+            self = .remote(label: nil)
+        default:
+            self = .remote(label: trimmed)
         }
     }
 }
 
-enum MeetingLanguagePair: String, Codable, Sendable {
-    case englishToEnglish
-    case englishToSimplifiedChinese = "english"
-    case simplifiedChineseToEnglish
-    case simplifiedChineseToSimplifiedChinese = "chinese"
-
-    init(source: MeetingLanguage, target: MeetingLanguage) {
-        self = switch (source, target) {
-        case (.english, .english): .englishToEnglish
-        case (.english, .simplifiedChinese): .englishToSimplifiedChinese
-        case (.simplifiedChinese, .english): .simplifiedChineseToEnglish
-        case (.simplifiedChinese, .simplifiedChinese): .simplifiedChineseToSimplifiedChinese
-        }
+extension Speaker: Codable {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self.init(persistedValue: raw)
     }
 
-    var source: MeetingLanguage {
-        switch self {
-        case .englishToEnglish, .englishToSimplifiedChinese: .english
-        case .simplifiedChineseToEnglish, .simplifiedChineseToSimplifiedChinese: .simplifiedChinese
-        }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(persistedValue)
     }
-
-    var target: MeetingLanguage {
-        switch self {
-        case .englishToEnglish, .simplifiedChineseToEnglish: .english
-        case .englishToSimplifiedChinese, .simplifiedChineseToSimplifiedChinese: .simplifiedChinese
-        }
-    }
-
-    var needsTranslation: Bool { source != target }
 }
 
 enum MeetingStatus: String, Codable, Sendable {
@@ -115,18 +105,27 @@ enum TranslationState: Sendable {
 
 struct Section: Identifiable, Equatable, Sendable {
     let id: Int
-    let speaker: Speaker
+    var speaker: Speaker
+    var segmentID: Int?
+    /// Stream-clock speech onset / offset in seconds from meeting start, used for acoustic paragraphing.
+    var startOffsetSec: Double?
+    var endOffsetSec: Double?
     var contentState: ContentState = .open
     var translationState: TranslationState = .pending
     var committedSource: [String] = []
     var interimSource = ""
+    /// Confirmed Chinese text (monotonically grows until final translation).
+    var committedTarget = ""
+    /// Unconfirmed Chinese tail (pending Qwen output or Opus-MT draft before first Qwen commit).
+    var pendingTarget = ""
     var targetText = ""
-    var generation = 0
-    var translatedGeneration = 0
-    var requestedSource = ""
     var startedAt = Date()
 
     var sourceText: String {
         TranscriptText.join(committedSource + [interimSource])
+    }
+
+    var committedSourceText: String {
+        TranscriptText.join(committedSource)
     }
 }

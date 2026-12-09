@@ -1,5 +1,6 @@
 .build/
 *.xcodeproj/
+Vendor/
 config.local.json
 probe_*.py
 /tmp/

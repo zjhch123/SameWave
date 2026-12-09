@@ -16,7 +16,7 @@ final class InsightPresentationTests: XCTestCase {
 
     func testUserDefinitionsStayAboveRenamedOverviewWithoutChangingColors() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let overview = try XCTUnwrap(record.definitions.first)
         var palette = InsightCardPalette()
         palette.include([overview.id])
@@ -38,7 +38,7 @@ final class InsightPresentationTests: XCTestCase {
 
     func testCardsKeepIndependentHistoryAndExpansionThroughNewResults() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let configuration = try XCTUnwrap(record.definitions.first).configuration
         let old = try InsightSnapshot(Phase2Fixture.snapshot(record: record, configuration: configuration,
             now: Date(timeIntervalSince1970: 100)))
@@ -59,7 +59,7 @@ final class InsightPresentationTests: XCTestCase {
 
     func testArchiveKeepsRemovedIdentityVersionsAndExcludesSummaryAndActiveDefinitions() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let removed = try XCTUnwrap(record.definitions.first)
         let original = Phase2Fixture.snapshot(record: record, configuration: removed.configuration,
                                              kind: .manual, now: Date(timeIntervalSince1970: 100))

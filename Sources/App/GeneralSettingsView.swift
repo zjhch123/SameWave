@@ -3,6 +3,12 @@ import SwiftUI
 struct GeneralSettingsView: View {
     @Bindable var settings: AppLanguageSettings
     @Bindable var aiController: AISettingsController
+    @Bindable var engineSettings: EngineSettings
+    var isSessionLocked: Bool = false
+    let onSelectAudioSource: (AudioSourceMode) -> Void
+    let onSelectMicrophoneDevice: (String) -> Void
+
+    @State private var inputDevices: [AudioInputDevice] = []
 
     var body: some View {
         Form {
@@ -15,16 +21,58 @@ struct GeneralSettingsView: View {
                     Text("App Language")
                     Text("Saved automatically. Quit and reopen SameWave to apply language changes.")
                 }
-            }
 
-            SwiftUI.Section {
                 Toggle(isOn: $aiController.isEnabled) {
                     Text("Enable AI Services")
                     Text("Turning off stops AI tasks and keeps your configuration.")
                 }
                 .toggleStyle(.switch)
+
+                Toggle(isOn: $engineSettings.powerSavingMode) {
+                    Text("Power Saving Mode")
+                    Text("Uses efficiency cores, adaptive intervals, and compact translation prompts.")
+                }
+                .toggleStyle(.switch)
+            }
+
+            SwiftUI.Section("Audio Capture") {
+                Picker("Audio Source", selection: Binding(
+                    get: { engineSettings.audioSource },
+                    set: { onSelectAudioSource($0) }
+                )) {
+                    ForEach(AudioSourceMode.allCases) { mode in
+                        Text(mode.localizedLabel).tag(mode)
+                    }
+                }
+                .disabled(isSessionLocked)
+
+                if engineSettings.audioSource.includesMicrophone {
+                    HStack {
+                        Picker("Microphone Device", selection: Binding(
+                            get: { engineSettings.microphoneDeviceUID },
+                            set: { onSelectMicrophoneDevice($0) }
+                        )) {
+                            Text("System Default").tag("")
+                            ForEach(inputDevices) { device in
+                                Text(device.name).tag(device.uid)
+                            }
+                        }
+                        Button {
+                            refreshDevices()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .help("Refresh Microphones")
+                        .accessibilityLabel("Refresh Microphones")
+                    }
+                }
             }
         }
         .formStyle(.grouped)
+        .onAppear { refreshDevices() }
+    }
+
+    private func refreshDevices() {
+        inputDevices = AudioInputDeviceDiscovery.availableInputDevices()
     }
 }

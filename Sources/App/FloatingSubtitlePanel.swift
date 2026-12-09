@@ -1,0 +1,155 @@
+import AppKit
+import Observation
+import SwiftUI
+
+/// Controls the native floating subtitle `NSPanel`, supporting click-through lock,
+/// show-on-all-Spaces, hover controls, and global/local `⌘⇧L` unlock so the user is never stuck.
+@MainActor
+@Observable
+final class FloatingSubtitlePanelController {
+    private(set) var isVisible = false
+    private var panel: NSPanel?
+    private var globalKeyMonitor: Any?
+    private var localKeyMonitor: Any?
+
+    let coordinator: CaptureCoordinator
+    let settings: EngineSettings
+    private let onShowMainWindow: () -> Void
+
+    init(
+        coordinator: CaptureCoordinator,
+        settings: EngineSettings,
+        onShowMainWindow: @escaping () -> Void
+    ) {
+        self.coordinator = coordinator
+        self.settings = settings
+        self.onShowMainWindow = onShowMainWindow
+    }
+
+    func toggle() {
+        if isVisible {
+            hide()
+        } else {
+            show()
+        }
+    }
+
+    func show() {
+        if panel == nil {
+            createPanel()
+        }
+        applyWindowBehavior()
+        panel?.orderFrontRegardless()
+        isVisible = true
+        installKeyMonitors()
+    }
+
+    func hide() {
+        panel?.orderOut(nil)
+        isVisible = false
+        removeKeyMonitors()
+    }
+
+    func setClickThrough(_ locked: Bool) {
+        settings.overlayClickThrough = locked
+        applyWindowBehavior()
+    }
+
+    func toggleClickThrough() {
+        setClickThrough(!settings.overlayClickThrough)
+    }
+
+    func applyWindowBehavior() {
+        guard let panel else { return }
+        panel.ignoresMouseEvents = settings.overlayClickThrough
+        panel.isMovableByWindowBackground = !settings.overlayClickThrough
+        if settings.overlayAllSpaces {
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        } else {
+            panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        }
+    }
+
+    private func createPanel() {
+        let initialRect: NSRect
+        if let screen = NSScreen.main {
+            let visible = screen.visibleFrame
+            let width = min(820.0, visible.width - 80)
+            let height = 220.0
+            initialRect = NSRect(
+                x: visible.midX - width / 2,
+                y: visible.minY + 48,
+                width: width,
+                height: height
+            )
+        } else {
+            initialRect = NSRect(x: 200, y: 120, width: 780, height: 220)
+        }
+
+        let panel = NSPanel(
+            contentRect: initialRect,
+            styleMask: [.nonactivatingPanel, .borderless, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        panel.level = .floating
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = false
+        panel.minSize = NSSize(width: 420, height: 130)
+        panel.isReleasedWhenClosed = false
+        panel.setFrameAutosaveName("SameWaveFloatingSubtitlesFrame")
+
+        let rootView = FloatingSubtitleView(
+            coordinator: coordinator,
+            settings: settings,
+            onApplyWindowBehavior: { [weak self] in self?.applyWindowBehavior() },
+            onLockClickThrough: { [weak self] in self?.setClickThrough(true) },
+            onReturnToMainWindow: { [weak self] in self?.onShowMainWindow() },
+            onClose: { [weak self] in self?.hide() }
+        )
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.wantsLayer = true
+        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+        panel.contentView = hostingView
+        self.panel = panel
+    }
+
+    private func installKeyMonitors() {
+        removeKeyMonitors()
+        // ⌘⇧L unlocks or toggles click-through even when another app is frontmost (global)
+        // or when SameWave is active (local).
+        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "l" {
+                Task { @MainActor [weak self] in
+                    guard let self, self.isVisible, self.settings.overlayClickThrough else { return }
+                    self.setClickThrough(false)
+                }
+            }
+        }
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "l" {
+                Task { @MainActor [weak self] in
+                    guard let self, self.isVisible else { return }
+                    self.toggleClickThrough()
+                }
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeKeyMonitors() {
+        if let globalKeyMonitor {
+            NSEvent.removeMonitor(globalKeyMonitor)
+            self.globalKeyMonitor = nil
+        }
+        if let localKeyMonitor {
+            NSEvent.removeMonitor(localKeyMonitor)
+            self.localKeyMonitor = nil
+        }
+    }
+}

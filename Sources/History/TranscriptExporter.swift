@@ -18,8 +18,9 @@ enum TranscriptExporter {
         md += "> Generated locally by SameWave · Sections: \(entries.count)\n\n---\n\n"
         for (i, sec) in entries.enumerated() {
             let target = sec.targetText.trimmed
-            let who = sec.speaker == .mine ? "Me" : "Other party"
-            if !target.isEmpty { md += "**\(i + 1). \(who):** \(target)\n\n" }
+            let who = sec.speaker.exportLabel
+            let head = (showsSourceEcho && !target.isEmpty) ? target : sec.sourceText
+            if !head.isEmpty { md += "**\(i + 1). \(who):** \(head)\n\n" }
             appendSourceEcho(&md, source: sec.sourceText, target: target, enabled: showsSourceEcho)
         }
         return md
@@ -38,8 +39,8 @@ enum TranscriptExporter {
         for (i, line) in lines.enumerated() {
             let target = line.displayTarget(refined: refined).trimmed
             let source = line.displaySource(refined: refined)
-            let who = line.isMine ? "Me" : "Other party"
-            let head = target.isEmpty ? source : target
+            let who = line.speakerExportLabel
+            let head = (record.showsSourceEcho && !target.isEmpty) ? target : source
             md += "**\(i + 1). [\(line.timeText)] \(who):** \(head)\n\n"
             appendSourceEcho(&md, source: source, target: target,
                              enabled: record.showsSourceEcho)

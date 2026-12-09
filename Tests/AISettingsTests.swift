@@ -55,7 +55,7 @@ final class AISettingsTests: XCTestCase {
 
         XCTAssertFalse(settings.isConfigured)
         XCTAssertNil(settings.makeProvider())
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let definition = try XCTUnwrap(record.definitions.first)
         insights.generate(record: record, configuration: definition.configuration, kind: .manual,
                           sources: [], vocabulary: [], elapsedSeconds: 0)
@@ -64,7 +64,7 @@ final class AISettingsTests: XCTestCase {
         do {
             _ = try await refiner.refine(
                 lines: [],
-                languagePair: .init(source: .english, target: .simplifiedChinese),
+                translateToChinese: true,
                 priorGlossaryJSON: nil
             )
             XCTFail("Refinement must require the shared AI configuration")

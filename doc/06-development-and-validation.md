@@ -12,13 +12,23 @@ Current source requires:
 
 The main project has no Swift Package, CocoaPods, or Carthage dependencies. Run commands from the repository root.
 
-## 2. Generate the project
+## 2. Prepare local inference artifacts & generate the project
+
+On a clean checkout before building, prepare the three local `Vendor/` dependencies (no Rust toolchain required):
+
+```sh
+./scripts/build_sherpa_xcframework.sh
+./scripts/build_ctranslate2_xcframework.sh
+./scripts/fetch_llama_server.sh
+```
+
+Then generate the Xcode project:
 
 ```sh
 xcodegen generate
 ```
 
-[`project.yml`](../project.yml) declares targets, [`Info.plist`](../Sources/Resources/Info.plist), [`SameWave.entitlements`](../Sources/Resources/SameWave.entitlements), and build settings. Change it first, then regenerate `.xcodeproj` to prevent drift. `.gitignore` excludes generated `SameWave.xcodeproj`.
+[`project.yml`](../project.yml) declares targets, [`Info.plist`](../Sources/Resources/Info.plist), [`SameWave.entitlements`](../Sources/Resources/SameWave.entitlements), and build settings. Change it first, then regenerate `.xcodeproj` to prevent drift. `.gitignore` excludes generated `SameWave.xcodeproj` and `Vendor/`.
 
 ## 3. Unsigned build
 
@@ -145,22 +155,24 @@ Permissions depend on signing identity. Frequently changing ad-hoc signatures or
 
 | Requirement | Primary entry | Related checks |
 |---|---|---|
-| Segmentation/interruption | [`CaptionStore.swift`](../Sources/Meeting/CaptionStore.swift) | Coordinator, restore, export, state-machine tests |
-| Domain/lifecycle types | [`MeetingModels.swift`](../Sources/Meeting/MeetingModels.swift) | Coordinator, SwiftData status, sidebar controls |
-| Capture scope | [`SystemAudioCaptureSCK.swift`](../Sources/Capture/SystemAudioCaptureSCK.swift) | Permission copy, status |
-| Microphone behavior | [`MicrophoneCapture.swift`](../Sources/Capture/MicrophoneCapture.swift) | Hot switching, pause/resume |
-| ASR locale/results | [`NativeSpeechEngine.swift`](../Sources/Capture/NativeSpeechEngine.swift) | Language selection, Section commit semantics |
-| English vocabulary | [`SpeechVocabularySettings.swift`](../Sources/Capture/SpeechVocabularySettings.swift) | Settings, model fingerprint, dual-stream snapshots, persistence tests |
-| Translation frequency/order | [`TranslationBridge.swift`](../Sources/Meeting/TranslationBridge.swift) | Generation, final/done state |
-| Translation context | [`CaptionStore.swift`](../Sources/Meeting/CaptionStore.swift) + `CaptureCoordinator.scheduleTranslation` | Delimiter recovery, latency |
+| Local 5-model pipeline | [`LocalSpeechPipeline.swift`](../Sources/Engine/LocalSpeechPipeline.swift) | VAD, Parakeet hotwords, TitaNet, Opus-MT, Qwen, `llama-server` |
+| Native C/C++ inference wrappers | [`SherpaOnnxWrappers.swift`](../Sources/Engine/SherpaOnnxWrappers.swift) + [`OpusMTTranslator.swift`](../Sources/Engine/OpusMTTranslator.swift) | `scripts/build_sherpa_xcframework.sh`, `scripts/build_ctranslate2_xcframework.sh` |
+| `llama-server` & Qwen prefill | [`LlamaServerManager.swift`](../Sources/Engine/LlamaServerManager.swift) + [`QwenIncrementalTranslator.swift`](../Sources/Engine/QwenIncrementalTranslator.swift) | `scripts/fetch_llama_server.sh`, glossary injection, cleanup |
+| 3-stage translation scheduling | [`TranslationScheduler.swift`](../Sources/Engine/TranslationScheduler.swift) | Non-shrinking display, LocalAgreement-2, draft skip, idle drain |
+| Model downloads & manifest | [`ModelManager.swift`](../Sources/Engine/ModelManager.swift) + [`ModelsSettingsView.swift`](../Sources/App/ModelsSettingsView.swift) | Byte sizes, HF/ModelScope probe & failover, `bpe.vocab` |
+| Floating subtitle window | [`FloatingSubtitlePanel.swift`](../Sources/App/FloatingSubtitlePanel.swift) + [`FloatingSubtitleView.swift`](../Sources/App/FloatingSubtitleView.swift) | Stacked/Side-by-Side, click-through `⌘⇧L`, all Spaces |
+| Domain/lifecycle types | [`MeetingModels.swift`](../Sources/Meeting/MeetingModels.swift) | Multi-speaker `Speaker`, acoustic offsets, `Section` |
+| Capture scope | [`SystemAudioCaptureSCK.swift`](../Sources/Capture/SystemAudioCaptureSCK.swift) | Screen & System Audio Recording permission |
+| Microphone behavior | [`MicrophoneCapture.swift`](../Sources/Capture/MicrophoneCapture.swift) | Device discovery, hot switching, pause/resume |
+| English vocabulary | [`SpeechVocabularySettings.swift`](../Sources/Capture/SpeechVocabularySettings.swift) | Parakeet hotwords, Qwen glossary, persistence tests |
 | Session state | [`CaptureCoordinator.swift`](../Sources/Meeting/CaptureCoordinator.swift) | SwiftData status, selection, crash recovery |
-| History model | [`MeetingHistory.swift`](../Sources/History/MeetingHistory.swift) | SwiftData schema, restore, export |
+| History model | [`MeetingHistory.swift`](../Sources/History/MeetingHistory.swift) | SwiftData schema, foreign-model guard, restore, export |
 | New AI provider | [`LLMProviderConfig`](../Sources/AI/LLMProvider.swift) | Endpoint docs, model names, JSON contract |
 | Insight schema | [`InsightModels.swift`](../Sources/Insights/InsightModels.swift) + prompt | Cards, persistence, export |
-| Refinement | [`TranscriptRefiner.swift`](../Sources/Insights/TranscriptRefiner.swift) | Batch limits, partial success, glossary |
-| Three-column assembly | [`MainView.swift`](../Sources/App/MainView.swift) | Translation modifier, Inspector width |
+| Refinement | [`TranscriptRefiner.swift`](../Sources/Insights/TranscriptRefiner.swift) | Batch limits, partial success, glossary, multi-speaker prefixes |
+| Three-column assembly | [`MainView.swift`](../Sources/App/MainView.swift) | Inspector width, sidebar/stage layout |
 | History sidebar | [`MeetingSidebar.swift`](../Sources/App/MeetingSidebar.swift) | `@Query`, switching/deletion |
-| Live/history stage | [`MeetingStage.swift`](../Sources/App/MeetingStage.swift) | Capture controls, export, refinement |
+| Live/history stage | [`MeetingStage.swift`](../Sources/App/MeetingStage.swift) | Translate-to-Chinese toggle, audio source menu, floating button |
 | Insight panel | [`InsightInspector.swift`](../Sources/App/InsightInspector.swift) | Engine, historical cache |
 
 ## 8. Minimal manual validation matrix
@@ -180,7 +192,7 @@ Permissions depend on signing identity. Frequently changing ad-hoc signatures or
 
 ### 8.2 Translation
 
-- Growing interim text does not produce a long UI backlog. Before the first translation, source appears once as the primary caption. No pending, progressive, completed, or failed state displays Translating or a translation spinner.
+- Growing interim text does not produce a long UI backlog. In bilingual mode, English appears immediately in the dedicated English block before Chinese arrives (never stuffed into the 25 pt Chinese slot), and paragraphs shrink naturally without height reservation when final Chinese is shorter than an earlier draft. No pending, progressive, completed, or failed state displays Translating or a translation spinner.
 - During continuous speech, earlier useful results appear while newer snapshots wait; late older replies never overwrite a newer displayed result.
 - Both open and sealed Sections reach done when current source is translated; identical final/seal events do not restart work.
 - Failure marks the Section failed, preserves source, and does not block pause/end indefinitely. Preparation failure also fails subsequent requests. A prepared request exceeding 15 seconds fails and cancels its session; pause/resume prepares a fresh one.

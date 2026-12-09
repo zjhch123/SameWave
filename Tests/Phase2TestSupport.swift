@@ -5,8 +5,8 @@ import XCTest
 @MainActor
 extension MeetingHistoryStore {
     /// Most domain fixtures use the initial preset without reading personal preferences.
-    func createDraft(languagePair: MeetingLanguagePair, now: Date = .now) throws -> MeetingRecord {
-        try createDraft(languagePair: languagePair, insightTemplates: InsightTemplate.initialDefaults, now: now)
+    func createDraft(translateToChinese: Bool = false, now: Date = .now) throws -> MeetingRecord {
+        try createDraft(translateToChinese: translateToChinese, insightTemplates: InsightTemplate.initialDefaults, now: now)
     }
 }
 

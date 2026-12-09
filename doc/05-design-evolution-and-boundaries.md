@@ -73,22 +73,22 @@ Native English interim timestamps covered the whole cumulative hypothesis, so th
 
 ### 4.1 Product
 
-- One-on-one scope; all remote participants appear as Speaker.
+- English meeting transcription with optional English-to-Simplified-Chinese simultaneous translation (Chinese source recognition removed).
+- Dual-channel capture (`System Audio`, `Microphone`, or `System + Microphone`): microphone is deterministically labeled `You`, while system audio runs online TitaNet diarization (`S1`, `S2`, …).
 - Global system capture can include audio from other apps.
-- English and Simplified Chinese only, in both translation directions or direct same-language display.
-- No saved audio, so no ASR reruns or retrospective speaker correction.
-- macOS 26+, without older-system compatibility.
-- App-owned text and documentation use English; selected transcript languages remain independent.
+- No saved audio, so no ASR reruns or retrospective diarization.
+- macOS 26+ on Apple Silicon (`arm64`).
+- Bilingual English/Simplified Chinese app UI; prompts, export templates, and documentation remain in English.
 
 ### 4.2 Engineering
 
-- Unit tests cover `CaptionStore`, `TranslationBridge`, SwiftData upsert/draft retention and artifact ownership, AI context, and parsing. Real Speech, Translation, permissions, and full UI flows still lack automated integration coverage.
-- Both Swift 6 targets use `SWIFT_STRICT_CONCURRENCY=complete`. `NativeSpeechEngine` is an actor; capture and coordination use MainActor. No `@unchecked Sendable` or `nonisolated(unsafe)`.
-- The main window is split into container, sidebar, stage, and Inspector. `CaptureCoordinator` remains the vertical session orchestrator. Split further only for new independent I/O/state responsibilities, not to reduce line count with more indirection.
-- `build.sh` hardcodes a personal Apple Development certificate and is not directly portable to other developers.
-- Translation drain waits at most five seconds, prioritizing ending and source persistence over complete slow translations.
+- Unit tests cover `LocalAgreement`, `HypothesisStabilizer`, `AudioResampler`, `VadChunkedASR`, `SentenceTracker`, `SpeakerTracker`, `SpeakerDiarizer`, `CaptionParagraphLayout`, `TranslationScheduler`, `ModelManager`, `LlamaServerManager`, `QwenIncrementalTranslator`, `CaptionStore`, SwiftData upsert/foreign-model guard, AI context/parsing, and floating subtitle presentation. An opt-in `RealFiveModelSmokeTests` exercises all 5 real local models end-to-end.
+- Both Swift 6 targets use `SWIFT_STRICT_CONCURRENCY=complete`. Native C/C++ inference handles are isolated in actors with QoS-configured `DispatchSerialQueue` executors and RAII owner boxes — zero `@unchecked Sendable` or `nonisolated(unsafe)`.
+- The main window is split into container, sidebar, stage, and Inspector, paired with a native `NSPanel` floating subtitle controller bound to the single `CaptureCoordinator`.
+- `build.sh` embeds and signs `llama-server` and its `@loader_path` dylibs before signing the `.app` bundle with the configured Apple Development certificate.
+- Translation drain on pause/end waits at most five seconds, prioritizing ending, `llama-server` shutdown, and source persistence.
 - Insights use a configured full-input budget with conservative byte-based preflight. Oversized meetings fail explicitly; no recent-only excerpt is mislabeled complete. Title generation alone retains its recent 6,000-character limit.
-- App termination can synchronously save the store snapshot but cannot drain audio still in Speech.
+- App termination synchronously persists visible sections and terminates any running `llama-server` child process.
 
 ### 4.3 Repository and documentation
 

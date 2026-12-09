@@ -71,7 +71,7 @@ final class TranscriptRefiner {
         state = .idle
     }
 
-    func refine(lines rawLines: [TranscriptLine], languagePair: MeetingLanguagePair,
+    func refine(lines rawLines: [TranscriptLine], translateToChinese: Bool,
                 priorGlossaryJSON: String?) async throws -> Outcome {
         let expectedRunID = UUID()
         runID = expectedRunID
@@ -110,12 +110,12 @@ final class TranscriptRefiner {
             do {
                 let raw = try await provider.complete(
                     system: Self.prompt(
-                        languagePair: languagePair,
+                        translateToChinese: translateToChinese,
                         configuredVocabulary: configuredVocabulary,
                         glossary: glossary
                     ),
                     user: Self.input(batch: batch, context: context),
-                    schema: Self.responseSchema(needsTranslation: languagePair.needsTranslation)
+                    schema: Self.responseSchema(needsTranslation: translateToChinese)
                 )
                 try Task.checkCancellation()
                 guard runID == expectedRunID else { throw CancellationError() }
@@ -184,12 +184,12 @@ final class TranscriptRefiner {
         if !context.isEmpty {
             value += "[Previous context (reference only; do not include in output)]\n"
             for line in context {
-                value += "\(line.isMine ? "Me" : "Other party"): \(line.sourceText.trimmed)\n"
+                value += "\(line.speakerExportLabel): \(line.sourceText.trimmed)\n"
             }
             value += "\n[Text to refine]\n"
         }
         for line in batch {
-            value += "[\(line.orderIndex)] \(line.isMine ? "Me" : "Other party"): \(line.sourceText.trimmed)\n"
+            value += "[\(line.orderIndex)] \(line.speakerExportLabel): \(line.sourceText.trimmed)\n"
         }
         return value
     }
@@ -200,27 +200,33 @@ final class TranscriptRefiner {
     nonisolated static func strippingSpeakerPrefix(from value: String) -> String {
         var result = value.trimmed
         let labels = ["Other party", "对方", "Me", "我"]
+        let extraLabels = ["Speaker", "You"]
 
         while true {
             var removed = false
-            for label in labels {
+            for label in labels + extraLabels {
                 guard let labelRange = result.range(
                     of: label,
                     options: [.anchored, .caseInsensitive]
                 ) else { continue }
                 var remainder = result[labelRange.upperBound...]
                 while remainder.first?.isWhitespace == true { remainder.removeFirst() }
-                guard remainder.first == ":" || remainder.first == "：" else { continue }
+                guard remainder.first == ":" || remainder.first == "\u{FF1A}" else { continue }
                 remainder.removeFirst()
                 result = String(remainder).trimmed
                 removed = true
                 break
             }
+            if !removed,
+               let range = result.range(of: "^[Ss][0-9]+\\s*[:\u{FF1A}]", options: .regularExpression) {
+                result = String(result[range.upperBound...]).trimmed
+                removed = true
+            }
             if !removed { return result }
         }
     }
 
-    static func prompt(languagePair: MeetingLanguagePair,
+    static func prompt(translateToChinese: Bool,
                        configuredVocabulary: [String],
                        glossary: [GlossaryTerm]) -> String {
         let configuredVocabularyText = configuredVocabulary.isEmpty
@@ -229,12 +235,10 @@ final class TranscriptRefiner {
         let glossaryText = glossary.isEmpty
             ? "(No previous refinement glossary)"
             : glossary.map { "- \($0.term) → \($0.target)" }.joined(separator: "\n")
-        let source = languagePair.source.label
-        let target = languagePair.target.label
-        if languagePair.needsTranslation {
+        if translateToChinese {
             return """
-            You are a meeting transcript proofreader and translator. The source language is \(source) and the target language is \(target). Conservatively clean up each source line and translate it again.
-            Return a JSON object: glossary is an array of terms with term and target; lines is an array of results with the input index i, corrected source, and the \(target) translation in target.
+            You are a meeting transcript proofreader and translator. The source language is English and the target language is Simplified Chinese. Conservatively clean up each source line and translate it again.
+            Return a JSON object: glossary is an array of terms with term and target; lines is an array of results with the input index i, corrected source, and the Simplified Chinese translation in target.
 
             User vocabulary (use only when the conversation matches; preserve exact spelling in source and do not insert terms absent from the conversation):
             \(configuredVocabularyText)
@@ -242,11 +246,11 @@ final class TranscriptRefiner {
             Previous refinement glossary (prefer these translation mappings over your own choices):
             \(glossaryText)
 
-            Return every line with its original index i. Do not merge or reorder lines. source and target must contain only the text, without speaker labels such as "Me" or "Other party". source must remain in \(source): only remove filler words, correct obvious recognition errors using context and user vocabulary, and add punctuation. Do not add or remove facts or change meaning. target must be in \(target), faithful to the source and glossary. Keep brands, products, personal names, and acronyms in their original form when no established translation exists.
+            Return every line with its original index i. Do not merge or reorder lines. source and target must contain only the text, without speaker labels such as "Me", "Other party", "S1", or "S2". source must remain in English: only remove filler words, correct obvious recognition errors using context and user vocabulary, and add punctuation. Do not add or remove facts or change meaning. target must be in Simplified Chinese, faithful to the source and glossary. Keep brands, products, personal names, and acronyms in their original form when no established translation exists.
             """
         }
         return """
-        You are an editor of \(source) meeting transcripts. The source and target languages are the same; do not translate. Add punctuation and remove filler words and obvious repetition line by line.
+        You are an editor of English meeting transcripts. Do not translate. Add punctuation and remove filler words and obvious repetition line by line.
         Return a JSON object: glossary is an array of terms with term and target; lines is an array of results with the input index i, edited source, and target set to null.
 
         User vocabulary (use only when the conversation matches; preserve exact spelling in source and do not insert terms absent from the conversation):
@@ -255,7 +259,7 @@ final class TranscriptRefiner {
         Previous refinement glossary:
         \(glossaryText)
 
-        Return every line with its original index i. Do not merge or reorder lines. source must contain only the text, without speaker labels such as "Me" or "Other party". source must remain in \(source); use the exact spelling of user vocabulary only where the context matches. Return null for target. Leave uncertain content unchanged. Do not invent facts, opinions, numbers, or names.
+        Return every line with its original index i. Do not merge or reorder lines. source must contain only the text, without speaker labels such as "Me", "Other party", "S1", or "S2". source must remain in English; use the exact spelling of user vocabulary only where the context matches. Return null for target. Leave uncertain content unchanged. Do not invent facts, opinions, numbers, or names.
         """
     }
 

@@ -36,7 +36,7 @@ final class MeetingSelectionTests: XCTestCase {
         XCTAssertEqual(reopened.activeRecordID, selected.id)
         XCTAssertEqual(reopened.selectedRecordID, selected.id)
         XCTAssertEqual(reopened.sessionState, .paused)
-        XCTAssertEqual(reopened.languagePair, selected.languagePair)
+        XCTAssertEqual(reopened.translateToChinese, selected.translateToChinese)
         XCTAssertEqual(reopened.elapsedSeconds, 30)
         XCTAssertEqual(reopened.store.sections.first?.id, 7)
         XCTAssertEqual(reopened.store.sections.first?.sourceText, "Hello")
@@ -101,8 +101,8 @@ final class MeetingSelectionTests: XCTestCase {
 
     func testMissingOrInvalidSavedSelectionChoosesMostRecentExistingMeeting() throws {
         let (history, defaults) = try makeStorage()
-        let older = try history.createDraft(languagePair: .englishToEnglish, now: Date(timeIntervalSince1970: 100))
-        let latest = try history.createDraft(languagePair: .englishToEnglish, now: Date(timeIntervalSince1970: 200))
+        let older = try history.createDraft(translateToChinese: false, now: Date(timeIntervalSince1970: 100))
+        let latest = try history.createDraft(translateToChinese: false, now: Date(timeIntervalSince1970: 200))
         for value in [UUID().uuidString, "not-a-uuid"] {
             defaults.set(value, forKey: "selectedMeetingID")
             let reopened = makeCoordinator(history, defaults)
@@ -118,7 +118,7 @@ final class MeetingSelectionTests: XCTestCase {
 
     func testDeletingSelectedDraftSelectsLatestHistoryAndPersistsIt() async throws {
         let (history, defaults) = try makeStorage()
-        _ = try history.createDraft(languagePair: .englishToEnglish, now: Date(timeIntervalSince1970: 100))
+        _ = try history.createDraft(translateToChinese: false, now: Date(timeIntervalSince1970: 100))
         let latest = try makeRecord(history, status: .ended)
         let coordinator = makeCoordinator(history, defaults)
         await coordinator.startNewMeeting()
@@ -139,13 +139,13 @@ final class MeetingSelectionTests: XCTestCase {
 
     func testDeletingSelectedDraftSelectsAnotherDraftWithoutCreatingOne() async throws {
         let (history, defaults) = try makeStorage()
-        let remaining = try history.createDraft(languagePair: .simplifiedChineseToSimplifiedChinese)
+        let remaining = try history.createDraft(translateToChinese: false)
         let coordinator = makeCoordinator(history, defaults)
         await coordinator.startNewMeeting()
         coordinator.delete(try XCTUnwrap(coordinator.workspaceRecord))
 
         XCTAssertEqual(coordinator.workspaceRecord?.id, remaining.id)
-        XCTAssertEqual(coordinator.languagePair, remaining.languagePair)
+        XCTAssertEqual(coordinator.translateToChinese, remaining.translateToChinese)
         XCTAssertEqual(coordinator.sessionState, .idle)
         XCTAssertEqual(try history.unfinishedRecords().map(\.id), [remaining.id])
     }
@@ -277,7 +277,7 @@ final class MeetingSelectionTests: XCTestCase {
 
     func testStoppingEmptyMeetingRetainsWorkspaceOnReopen() async throws {
         let (history, defaults) = try makeStorage()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let id = record.id
         try history.setStatus(record, .paused)
         let coordinator = makeCoordinator(history, defaults)
@@ -310,7 +310,7 @@ final class MeetingSelectionTests: XCTestCase {
     }
 
     private func makeRecord(_ history: MeetingHistoryStore, status: MeetingStatus) throws -> MeetingRecord {
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         var section = Section(id: 7, speaker: .remote)
         section.committedSource = ["Hello"]
         try history.sync(

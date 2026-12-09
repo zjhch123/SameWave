@@ -20,7 +20,8 @@ struct MeetingStage: View {
             if let record = selectedRecord {
                 HistoryDetailView(
                     record: record,
-                    showRefined: showRefined && record.hasRefinement
+                    showRefined: showRefined && record.hasRefinement,
+                    paragraphConfig: coordinator.engineSettings.paragraphConfig
                 )
                 .id(record.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -36,6 +37,9 @@ struct MeetingStage: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 0) {
+                    if !coordinator.modelManager.allRequiredModelsReady {
+                        MissingModelsBanner(modelManager: coordinator.modelManager)
+                    }
                     Group {
                         if let record = coordinator.workspaceRecord,
                            record.meetingStatus == .draft, let history = coordinator.history {
@@ -47,7 +51,7 @@ struct MeetingStage: View {
                                 store: coordinator.store,
                                 isListening: coordinator.isRunning,
                                 statusMessage: coordinator.statusMessage,
-                                hideSourceEcho: !coordinator.languagePair.needsTranslation
+                                hideSourceEcho: !coordinator.translateToChinese
                             )
                         }
                     }
@@ -125,7 +129,7 @@ private struct StageHeader: View {
                 iconButton("square.and.arrow.up", help: String(localized: "Export Transcript")) {
                     TranscriptExporter.exportWithPanel(
                         store: coordinator.store,
-                        showsSourceEcho: coordinator.languagePair.needsTranslation
+                        showsSourceEcho: coordinator.translateToChinese
                     )
                 }
                 .disabled(!coordinator.store.hasContent)
@@ -202,7 +206,7 @@ private struct StageHeader: View {
             if failed { String(localized: "Refinement Failed — Retry") }
             else if !configured { aiSettings.settingsActionTitle }
             else if record.hasRefinement { String(localized: "Refine Again") }
-            else { record.languagePair.needsTranslation ? String(localized: "Refine Translation") : String(localized: "Refine Transcript") }
+            else { record.translateToChinese ? String(localized: "Refine Translation") : String(localized: "Refine Transcript") }
         }
 
         return Button {
@@ -242,19 +246,48 @@ private struct StageHeader: View {
     }
 }
 
+private struct MissingModelsBanner: View {
+    let modelManager: ModelManager
+    @Environment(SettingsNavigation.self) private var settingsNavigation
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.down.circle.fill")
+                .foregroundStyle(.orange)
+            Text("Local speech or translation models are missing. Download them in Settings to start captioning.")
+                .font(.system(size: 12))
+                .foregroundStyle(CaptionsView.fg)
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            Button("Open Models Settings") {
+                settingsNavigation.openModelsSettings()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color.orange.opacity(0.10))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.orange.opacity(0.25)).frame(height: 1)
+        }
+    }
+}
+
 private struct MeetingControlDock: View {
     let coordinator: CaptureCoordinator
+    @Environment(FloatingSubtitlePanelController.self) private var floatingSubtitles: FloatingSubtitlePanelController?
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 6) {
-                languages
+                translationControl
                 divider
                 captureControls
             }
             .fixedSize()
             VStack(spacing: 6) {
-                languages
+                translationControl
                 captureControls
             }
             .fixedSize()
@@ -265,25 +298,108 @@ private struct MeetingControlDock: View {
         .shadow(color: .black.opacity(0.12), radius: 16, y: 8)
         .padding(.horizontal, 12)
         .disabled(coordinator.isTransitioning)
-        .onChange(of: coordinator.languagePair) { _, _ in coordinator.saveDraftLanguages() }
     }
 
-    private var languages: some View {
-        LanguagePicker(coordinator: coordinator)
+    private var translationControl: some View {
+        HStack(spacing: 6) {
+            Button {
+                coordinator.translateToChinese.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "character.bubble")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(
+                        coordinator.translateToChinese
+                            ? String(localized: "Translate to Chinese")
+                            : String(localized: "English Only")
+                    )
+                    .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(coordinator.translateToChinese ? CaptionsView.accent : CaptionsView.muted)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(
+                    Capsule().fill(
+                        coordinator.translateToChinese
+                            ? CaptionsView.accent.opacity(0.12)
+                            : Color.black.opacity(0.05)
+                    )
+                )
+            }
+            .buttonStyle(.plain)
             .disabled(coordinator.isRunning)
+            .help(String(localized: "Toggle English to Simplified Chinese translation"))
+            .accessibilityLabel(String(localized: "Translate to Chinese"))
+            .accessibilityValue(coordinator.translateToChinese ? String(localized: "On") : String(localized: "Off"))
+
+            Menu {
+                ForEach(AudioSourceMode.allCases) { mode in
+                    Button {
+                        coordinator.audioSource = mode
+                    } label: {
+                        HStack {
+                            Text(mode.localizedLabel)
+                            if coordinator.audioSource == mode {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: audioSourceIcon)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(CaptionsView.fg)
+                    .frame(width: 28, height: 28)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .disabled(coordinator.isRunning)
+            .help(String(localized: "Audio Source: \(coordinator.audioSource.localizedLabel)"))
+            .accessibilityLabel(String(localized: "Audio Source"))
+            .accessibilityValue(coordinator.audioSource.localizedLabel)
+        }
+        .fixedSize()
+    }
+
+    private var audioSourceIcon: String {
+        switch coordinator.audioSource {
+        case .system: "speaker.wave.2"
+        case .microphone: "mic"
+        case .both: "waveform.badge.mic"
+        }
     }
 
     private var captureControls: some View {
         HStack(spacing: 6) {
-            Button {
-                Task { await coordinator.setCaptionMyMic(!coordinator.captionMyMic) }
-            } label: {
-                Image(systemName: coordinator.captionMyMic ? "mic.fill" : "mic.slash.fill")
-                    .font(.system(size: 15))
-                    .foregroundStyle(coordinator.captionMyMic ? CaptionsView.accent : CaptionsView.muted)
-                    .frame(width: 32, height: 32)
+            if coordinator.audioSource != .system {
+                Button {
+                    Task { await coordinator.setCaptionMyMic(!coordinator.captionMyMic) }
+                } label: {
+                    Image(systemName: coordinator.captionMyMic ? "mic.fill" : "mic.slash.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(coordinator.captionMyMic ? CaptionsView.accent : CaptionsView.muted)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .help(coordinator.captionMyMic ? String(localized: "Mute Microphone") : String(localized: "Unmute Microphone"))
+                .accessibilityLabel(coordinator.captionMyMic ? String(localized: "Mute Microphone") : String(localized: "Unmute Microphone"))
             }
-            .buttonStyle(.plain)
+
+            if let floatingSubtitles {
+                Button {
+                    floatingSubtitles.toggle()
+                } label: {
+                    Image(systemName: floatingSubtitles.isVisible ? "pip.fill" : "pip")
+                        .font(.system(size: 14))
+                        .foregroundStyle(floatingSubtitles.isVisible ? CaptionsView.accent : CaptionsView.muted)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .help(floatingSubtitles.isVisible ? String(localized: "Hide Floating Subtitles") : String(localized: "Show Floating Subtitles"))
+                .accessibilityLabel(floatingSubtitles.isVisible ? String(localized: "Hide Floating Subtitles") : String(localized: "Show Floating Subtitles"))
+            }
+
             divider
 
             if coordinator.isRunning {
@@ -300,6 +416,7 @@ private struct MeetingControlDock: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!coordinator.sessionState.acceptsCaptureControls)
+                .accessibilityLabel(coordinator.isPaused ? String(localized: "Resume") : String(localized: "Pause"))
 
                 primaryButton(icon: "stop.fill", label: String(localized: "End"), color: CaptionsView.fg) {
                     Task { await coordinator.stop() }
@@ -329,67 +446,6 @@ private struct MeetingControlDock: View {
                 .background(Capsule().fill(color))
         }
         .buttonStyle(.plain)
-    }
-}
-
-private struct LanguagePicker: View {
-    let coordinator: CaptureCoordinator
-
-    var body: some View {
-        HStack(spacing: 5) {
-            languageMenu(
-                selection: coordinator.sourceLanguage,
-                accessibilityLabel: String(localized: "Source Language")
-            ) { coordinator.sourceLanguage = $0 }
-
-            Image(systemName: "arrow.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(CaptionsView.meta)
-
-            languageMenu(
-                selection: coordinator.targetLanguage,
-                accessibilityLabel: String(localized: "Target Language")
-            ) { coordinator.targetLanguage = $0 }
-        }
-        .fixedSize()
-    }
-
-    private func languageMenu(
-        selection: MeetingLanguage,
-        accessibilityLabel: String,
-        onSelect: @escaping (MeetingLanguage) -> Void
-    ) -> some View {
-        Menu {
-            ForEach(MeetingLanguage.allCases) { language in
-                Button { onSelect(language) } label: {
-                    HStack {
-                        Text(language.localizedLabel)
-                        if selection == language {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(selection.localizedLabel)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(CaptionsView.fg)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(CaptionsView.meta)
-            }
-            .padding(.horizontal, 7)
-            .frame(height: 28)
-            .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("\(accessibilityLabel): \(selection.localizedLabel)")
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityValue(selection.localizedLabel)
     }
 }
 

@@ -40,7 +40,7 @@ final class AIAvailabilityTests: XCTestCase {
         let settings = AISettings(defaults: defaults, initialAPIKey: "test-key")
         settings.isEnabled = false
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         try history.setStatus(record, .ended)
         let provider = ControlledInsightProvider()
         addTeardownBlock { await provider.releaseAll() }
@@ -62,7 +62,7 @@ final class AIAvailabilityTests: XCTestCase {
         XCTAssertFalse(controller.isGeneratingTitle)
         XCTAssertEqual(controller.errorMessage, LLMError.disabled.localizedDescription)
         do {
-            _ = try await controller.refiner.refine(lines: [], languagePair: .englishToEnglish, priorGlossaryJSON: nil)
+            _ = try await controller.refiner.refine(lines: [], translateToChinese: false, priorGlossaryJSON: nil)
             XCTFail("The injected provider must not bypass the master switch")
         } catch { XCTAssertEqual(error as? LLMError, .disabled) }
         let editor = VocabularyEditorStore(aiSettings: settings, settings: vocabulary)
@@ -79,7 +79,7 @@ final class AIAvailabilityTests: XCTestCase {
         let defaults = Phase2Fixture.defaults(self)
         let settings = AISettings(defaults: defaults)
         let history = try Phase2Fixture.history()
-        let first = try history.createDraft(languagePair: .englishToEnglish)
+        let first = try history.createDraft(translateToChinese: false)
         try history.setStatus(first, .ended)
         for index in 1..<8 {
             let definition = InsightDefinition(title: "Focus \(index)", prompt: "Review focus \(index)")
@@ -87,7 +87,7 @@ final class AIAvailabilityTests: XCTestCase {
             history.context.insert(definition)
         }
         try history.save()
-        let second = try history.createDraft(languagePair: .englishToEnglish)
+        let second = try history.createDraft(translateToChinese: false)
         try history.setStatus(second, .ended)
         let provider = ControlledInsightProvider()
         addTeardownBlock { await provider.releaseAll() }
@@ -127,8 +127,8 @@ final class AIAvailabilityTests: XCTestCase {
         let defaults = Phase2Fixture.defaults(self)
         let settings = AISettings(defaults: defaults)
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
-        try history.beginCapture(record, languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
+        try history.beginCapture(record, translateToChinese: false)
         let definition = try XCTUnwrap(record.definitions.first)
         definition.automaticallyUpdates = true
         let provider = ControlledInsightProvider()
@@ -161,7 +161,7 @@ final class AIAvailabilityTests: XCTestCase {
         let coordinator = CaptureCoordinator(speechVocabularySettings: SpeechVocabularySettings(defaults: defaults), defaults: defaults)
         coordinator.history = history
         settings.onDisable = { coordinator.cancelAIWork() }
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let sections = (0..<9).map { index in
             var section = Section(id: index, speaker: .remote)
             section.committedSource = ["Original \(index)"]
@@ -173,7 +173,7 @@ final class AIAvailabilityTests: XCTestCase {
         let controller = try XCTUnwrap(coordinator.refinement(for: record, settings: settings, providerFactory: { provider }))
         controller.start()
         try await Phase2Fixture.waitUntil { await provider.count == 2 }
-        coordinator.selectedHistoryRecord = try history.createDraft(languagePair: .englishToEnglish)
+        coordinator.selectedHistoryRecord = try history.createDraft(translateToChinese: false)
         settings.isEnabled = false
         XCTAssertFalse(controller.isRefining)
         XCTAssertFalse(controller.isGeneratingTitle)
@@ -194,7 +194,7 @@ final class AIAvailabilityTests: XCTestCase {
         let coordinator = CaptureCoordinator(speechVocabularySettings: SpeechVocabularySettings(defaults: defaults), defaults: defaults)
         coordinator.history = history
         settings.onDisable = { coordinator.cancelAIWork() }
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let editor = coordinator.vocabularyEditor(for: record, settings: settings)
         let file = FileManager.default.temporaryDirectory.appending(path: "ai-switch-\(UUID()).md")
         try String(repeating: "SameWave ", count: 4_000).write(to: file, atomically: true, encoding: .utf8)

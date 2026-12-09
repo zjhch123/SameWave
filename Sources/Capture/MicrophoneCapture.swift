@@ -1,14 +1,109 @@
+import AudioToolbox
 import AVFoundation
+import CoreAudio
 import Foundation
 
-/// Captures the user's own voice from the current default input device through
-/// `AVAudioEngine`, emitting mono samples together with the format's sample rate.
-///
-/// `inputNode` automatically follows the system's selected input device
-/// (built-in mic, wired, or Bluetooth headset) — the user just picks it in
-/// System Settings. Device changes mid-session (e.g. Bluetooth disconnects,
-/// headphones plugged in) fire `.AVAudioEngineConfigurationChange`, on which we
-/// rebuild the tap against the new format.
+struct AudioInputDevice: Identifiable, Equatable, Hashable, Sendable {
+    var id: String { uid }
+    let uid: String
+    let name: String
+    let deviceID: AudioDeviceID
+}
+
+enum AudioInputDeviceDiscovery {
+    static func availableInputDevices() -> [AudioInputDevice] {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &dataSize
+        ) == noErr, dataSize > 0 else {
+            return []
+        }
+
+        let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
+        var deviceIDs = [AudioDeviceID](repeating: 0, count: count)
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &dataSize,
+            &deviceIDs
+        ) == noErr else {
+            return []
+        }
+
+        var devices: [AudioInputDevice] = []
+        for deviceID in deviceIDs {
+            guard hasInputChannels(deviceID),
+                  let uid = stringProperty(deviceID, selector: kAudioDevicePropertyDeviceUID),
+                  let name = stringProperty(deviceID, selector: kAudioObjectPropertyName) else {
+                continue
+            }
+            devices.append(AudioInputDevice(uid: uid, name: name, deviceID: deviceID))
+        }
+        return devices.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    static func deviceID(forUID uid: String) -> AudioDeviceID? {
+        guard !uid.isEmpty else { return nil }
+        return availableInputDevices().first { $0.uid == uid }?.deviceID
+    }
+
+    private static func hasInputChannels(_ deviceID: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &dataSize) == noErr,
+              dataSize > 0 else {
+            return false
+        }
+        let raw = UnsafeMutableRawPointer.allocate(
+            byteCount: Int(dataSize),
+            alignment: MemoryLayout<AudioBufferList>.alignment
+        )
+        defer { raw.deallocate() }
+        let bufferList = raw.assumingMemoryBound(to: AudioBufferList.self)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, bufferList) == noErr else {
+            return false
+        }
+        let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
+        return buffers.contains { $0.mNumberChannels > 0 }
+    }
+
+    private static func stringProperty(
+        _ deviceID: AudioDeviceID,
+        selector: AudioObjectPropertySelector
+    ) -> String? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &value) == noErr,
+              let cfString = value?.takeRetainedValue() else {
+            return nil
+        }
+        return cfString as String
+    }
+}
+
+/// Captures the user's own voice from either a user-selected input device UID or
+/// macOS's default input device through `AVAudioEngine`, emitting mono samples
+/// together with the format's sample rate.
 @MainActor
 final class MicrophoneCapture {
 
@@ -33,20 +128,49 @@ final class MicrophoneCapture {
     private let engine = AVAudioEngine()
     private var configObserver: NSObjectProtocol?
     private var running = false
+    private var selectedDeviceUID: String = ""
 
     // MARK: - Lifecycle
 
-    /// Ensure mic permission, then install a tap and start the engine.
-    func start() async throws {
+    /// Ensure mic permission, bind optional input device UID, then install a tap and start.
+    func start(deviceUID: String = "") async throws {
         let authorized = await Self.requestMicAccess()
         guard authorized else { throw CaptureError.notAuthorized }
+        selectedDeviceUID = deviceUID
         try installTapAndStart()
         registerConfigChangeListener()
         running = true
     }
 
+    /// Hot-switch to another microphone device while capture is active.
+    func switchDevice(uid: String) throws {
+        guard uid != selectedDeviceUID else { return }
+        selectedDeviceUID = uid
+        guard running else { return }
+        engine.stop()
+        engine.reset()
+        try installTapAndStart()
+    }
+
+    private func applyPreferredDeviceIfNeeded() {
+        guard !selectedDeviceUID.isEmpty,
+              var deviceID = AudioInputDeviceDiscovery.deviceID(forUID: selectedDeviceUID),
+              let audioUnit = engine.inputNode.audioUnit else {
+            return
+        }
+        AudioUnitSetProperty(
+            audioUnit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &deviceID,
+            UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+    }
+
     private func installTapAndStart() throws {
         let input = engine.inputNode
+        applyPreferredDeviceIfNeeded()
 
         let format = input.outputFormat(forBus: 0)   // device's native format
 

@@ -1,15 +1,37 @@
 import Foundation
 import Observation
 
-/// Orchestrates the meeting lifecycle and the capture → ASR → transcript →
-/// translation/persistence pipeline. Domain state stays in `CaptionStore`; platform
-/// objects and lifecycle transitions stay here.
+/// Orchestrates the meeting lifecycle and the local 5-model capture → Silero VAD →
+/// shared Parakeet-TDT → TitaNet diarization → Opus-MT / Qwen3.5-2B translation →
+/// SwiftData persistence pipeline.
 @MainActor
 @Observable
 final class CaptureCoordinator {
-    var sourceLanguage: MeetingLanguage = .english
-    var targetLanguage: MeetingLanguage = .simplifiedChinese
-    private(set) var captionMyMic = true
+    let engineSettings: EngineSettings
+    let modelManager: ModelManager
+    private(set) var llamaServerStatus: LlamaServerStatus = .stopped
+
+    var translateToChinese: Bool {
+        get { engineSettings.translateToChinese }
+        set {
+            guard !isRunning, engineSettings.translateToChinese != newValue else { return }
+            engineSettings.translateToChinese = newValue
+            modelManager.refreshStatus()
+            saveDraftSettings()
+        }
+    }
+
+    var audioSource: AudioSourceMode {
+        get { engineSettings.audioSource }
+        set {
+            guard !isRunning, engineSettings.audioSource != newValue else { return }
+            engineSettings.audioSource = newValue
+            captionMyMic = newValue.includesMicrophone
+            modelManager.refreshStatus()
+        }
+    }
+
+    private(set) var captionMyMic: Bool
     private(set) var sessionState: MeetingSessionState = .idle
     private(set) var statusMessage = ""
     private(set) var sessionStartedAt: Date?
@@ -33,13 +55,11 @@ final class CaptureCoordinator {
     }
 
     let store = CaptionStore()
-    let translation = TranslationBridge()
 
     private let speechVocabularySettings: SpeechVocabularySettings
     let defaultInsights: DefaultInsightSettings
     private let defaults: UserDefaults
     private static let selectedMeetingKey = "selectedMeetingID"
-    private var activeVocabulary: [String] = []
     var history: MeetingHistoryStore?
     var insights: InsightEngine?
     private(set) var refinements: [UUID: MeetingRefinementController] = [:]
@@ -49,40 +69,52 @@ final class CaptureCoordinator {
         didSet { persistSelection() }
     }
     private var autosaveTask: Task<Void, Never>?
-    private var captionCommitTask: Task<Void, Never>?
     var activeRecordID: UUID? { activeRecord?.id }
     var workspaceRecord: MeetingRecord? { selectedHistoryRecord ?? activeRecord }
     var globalVocabulary: [String] { speechVocabularySettings.phrases }
     var selectedRecordID: UUID? { selectedHistoryRecord?.id ?? activeRecordID }
-    var languagePair: MeetingLanguagePair {
-        MeetingLanguagePair(source: sourceLanguage, target: targetLanguage)
-    }
 
+    private var llamaManager: LlamaServerManager?
+    private var pipeline: LocalSpeechPipeline?
+    private(set) var meetingSpeakerTracker: SpeakerTracker?
+    private var activeTeardownTask: Task<Bool, Never>?
     private var systemCapture: SystemAudioCaptureSCK?
-    private var systemSpeech: NativeSpeechEngine?
     private var microphoneCapture: MicrophoneCapture?
-    private var microphoneSpeech: NativeSpeechEngine?
     private var isChangingMicrophone = false
 
-    init(speechVocabularySettings: SpeechVocabularySettings, defaults: UserDefaults = .standard) {
+    init(
+        speechVocabularySettings: SpeechVocabularySettings,
+        engineSettings: EngineSettings? = nil,
+        modelManager: ModelManager? = nil,
+        defaults: UserDefaults = .standard
+    ) {
         self.speechVocabularySettings = speechVocabularySettings
         self.defaults = defaults
-        defaultInsights = DefaultInsightSettings(defaults: defaults)
-        translation.onTranslated = { [weak self] request, translated in
-            guard let self, request.sessionID == self.sessionID else { return }
-            self.store.applyTranslation(
-                translated,
-                id: request.sectionId,
-                generation: request.generation
-            )
-            self.persistTranslationIfPaused()
+        let resolvedSettings = engineSettings ?? EngineSettings(defaults: defaults)
+        self.engineSettings = resolvedSettings
+        self.modelManager = modelManager ?? ModelManager(settings: resolvedSettings)
+        self.captionMyMic = resolvedSettings.audioSource.includesMicrophone
+        self.defaultInsights = DefaultInsightSettings(defaults: defaults)
+        self.store.paragraphConfig = resolvedSettings.paragraphConfig
+        self.llamaManager = LlamaServerManager { [weak self] status in
+            Task { @MainActor [weak self] in
+                self?.llamaServerStatus = status
+            }
         }
-        translation.onFailed = { [weak self] request in
-            guard let self, request.sessionID == self.sessionID else { return }
-            guard self.store.failTranslation(id: request.sectionId, generation: request.generation) else { return }
-            self.statusMessage = String(localized: "Translation is temporarily unavailable. Source text has been kept.")
-            self.persistTranslationIfPaused()
+        self.speechVocabularySettings.onChange = { [weak self] _ in
+            self?.pushLiveVocabularyUpdate()
         }
+    }
+
+    func syncParagraphConfig() {
+        store.paragraphConfig = engineSettings.paragraphConfig
+    }
+
+    /// Push merged meeting + personal vocabulary to both Parakeet hotwords and Qwen live glossary.
+    func pushLiveVocabularyUpdate() {
+        guard let pipeline else { return }
+        let effective = activeRecord?.effectiveVocabulary(global: globalVocabulary) ?? globalVocabulary
+        Task { await pipeline.updateVocabulary(effective) }
     }
 
     /// One editing session per meeting, independent of the sheet lifecycle.
@@ -92,10 +124,13 @@ final class CaptureCoordinator {
         let editor = VocabularyEditorStore(scope: .meeting, aiSettings: settings,
             readPhrases: { record.confirmedVocabulary },
             replacePhrases: { [weak self] phrases in
-                guard let history = self?.history, let owner = try history.record(id: meetingID) else {
+                guard let self, let history = self.history, let owner = try history.record(id: meetingID) else {
                     throw LLMError.invalidRequest(String(localized: "This meeting is no longer available."))
                 }
                 try history.replaceVocabulary(phrases, in: owner)
+                if owner.id == self.activeRecordID {
+                    self.pushLiveVocabularyUpdate()
+                }
             })
         vocabularyEditors[meetingID] = editor
         return editor
@@ -134,26 +169,41 @@ final class CaptureCoordinator {
             return
         }
 
+        modelManager.refreshStatus()
+        if !modelManager.allRequiredModelsReady {
+            let names = modelManager.missingRequiredGroups.map(\.group.localizedTitle).joined(separator: ", ")
+            statusMessage = String(localized: "Required local models are missing: \(names). Open Settings › Models to download them.")
+            return
+        }
+
         do {
             if activeRecord == nil {
-                activeRecord = try history.createDraft(languagePair: languagePair,
-                    insightTemplates: defaultInsights.templatesForNewMeeting())
+                activeRecord = try history.createDraft(
+                    translateToChinese: translateToChinese,
+                    insightTemplates: defaultInsights.templatesForNewMeeting()
+                )
             }
             guard let record = activeRecord else { return }
-            try history.beginCapture(record, languagePair: languagePair)
+            try history.beginCapture(record, translateToChinese: translateToChinese)
         } catch {
             statusMessage = String(localized: "Could not save the meeting: \(error.localizedDescription)")
             return
         }
+
         beginFreshSession()
         selectedHistoryRecord = nil
         let expectedSessionID = sessionID
+
         do {
-            try await startSystemPipeline(sessionID: expectedSessionID)
+            try await startCapturePipelines(
+                sessionID: expectedSessionID,
+                clockOffsetSeconds: 0,
+                restoredSections: []
+            )
         } catch {
             guard sessionID == expectedSessionID, sessionState == .starting else { return }
             var message = error.localizedDescription
-            await tearDownPipelines()
+            await abortPipelines()
             let preparedRecord = activeRecord
             resetSession(keepingTranscript: false)
             activeRecord = preparedRecord
@@ -166,64 +216,73 @@ final class CaptureCoordinator {
             return
         }
 
-        if captionMyMic {
-            do {
-                try await startMicrophonePipeline(sessionID: expectedSessionID)
-            } catch {
-                guard sessionID == expectedSessionID, sessionState == .starting else { return }
-                if !(error is CancellationError) {
-                    statusMessage = String(localized: "Microphone unavailable; recording system audio only: \(error.localizedDescription)")
-                }
-            }
-        }
-
         guard sessionID == expectedSessionID, sessionState == .starting else { return }
         sessionState = .recording
-        if statusMessage == String(localized: "Starting…") || statusMessage == String(localized: "Model ready") {
-            statusMessage = String(localized: "Listening to system audio…")
-        }
+        statusMessage = listeningStatusText()
         startAutosave()
     }
 
     @discardableResult
-    func pause() async -> Bool {
+    func pause(translationTimeout: Duration = .seconds(5)) async -> Bool {
         guard sessionState == .recording else { return false }
         freezeElapsedTime()
         if let id = activeRecordID { insights?.stopRecording(id) }
         sessionState = .pausing
         statusMessage = String(localized: "Pausing…")
 
-        await tearDownPipelines()
-        sealOpenTurn()
-        let translationsFinished = await translation.waitUntilIdle(timeout: .seconds(5))
-
-        sessionState = .paused
-        do {
-            try persistActiveRecord(status: .paused)
-            statusMessage = translationsFinished ? String(localized: "Paused") : String(localized: "Paused; some translations are incomplete")
-            return true
-        } catch {
-            statusMessage = String(localized: "Paused, but saving failed: \(error.localizedDescription)")
-            return false
+        let task = Task<Bool, Never> { @MainActor in
+            let translationsFinished = await finishCapturePipelines(
+                preserveSpeakerTracker: true,
+                translationTimeout: translationTimeout
+            )
+            sessionState = .paused
+            do {
+                try persistActiveRecord(status: .paused)
+                statusMessage = translationsFinished
+                    ? String(localized: "Paused")
+                    : String(localized: "Paused; some translations are incomplete")
+                return true
+            } catch {
+                statusMessage = String(localized: "Paused, but saving failed: \(error.localizedDescription)")
+                return false
+            }
         }
+        activeTeardownTask = task
+        let saved = await task.value
+        if activeTeardownTask == task {
+            activeTeardownTask = nil
+        }
+        return saved
     }
 
     func resume() async {
         guard sessionState == .paused, let activeRecord else { return }
-        translation.restart()
-        activeVocabulary = sourceLanguage == .english
-            ? activeRecord.effectiveVocabulary(global: globalVocabulary) : []
+        modelManager.refreshStatus()
+        if !modelManager.allRequiredModelsReady {
+            let names = modelManager.missingRequiredGroups.map(\.group.localizedTitle).joined(separator: ", ")
+            statusMessage = String(localized: "Required local models are missing: \(names). Open Settings › Models to download them.")
+            return
+        }
+
         sessionState = .starting
         sessionStartedAt = Date()
         statusMessage = String(localized: "Starting…")
         let expectedSessionID = sessionID
+        let clockOffset = max(
+            pausedElapsed,
+            (store.sections.compactMap(\.endOffsetSec).max() ?? 0) + 2.0
+        )
 
         do {
             try history?.setStatus(activeRecord, .recording)
-            try await startSystemPipeline(sessionID: expectedSessionID)
+            try await startCapturePipelines(
+                sessionID: expectedSessionID,
+                clockOffsetSeconds: clockOffset,
+                restoredSections: store.sections
+            )
         } catch {
             guard sessionID == expectedSessionID, sessionState == .starting else { return }
-            await tearDownPipelines()
+            await abortPipelines()
             sessionStartedAt = nil
             sessionState = .paused
             do {
@@ -236,59 +295,55 @@ final class CaptureCoordinator {
             return
         }
 
-        if captionMyMic {
-            do {
-                try await startMicrophonePipeline(sessionID: expectedSessionID)
-            } catch {
-                guard sessionID == expectedSessionID, sessionState == .starting else { return }
-                if !(error is CancellationError) {
-                    statusMessage = String(localized: "Microphone unavailable; recording system audio only: \(error.localizedDescription)")
-                }
-            }
-        }
         guard sessionID == expectedSessionID, sessionState == .starting else { return }
         sessionState = .recording
-        if statusMessage == String(localized: "Starting…") || statusMessage == String(localized: "Model ready") {
-            statusMessage = String(localized: "Listening to system audio…")
-        }
+        statusMessage = listeningStatusText()
         startAutosave()
     }
 
     func stop() async {
-        guard sessionState.hasActiveSession, sessionState != .stopping else { return }
+        guard sessionState.hasActiveSession, sessionState != .pausing, sessionState != .stopping else { return }
         if sessionStartedAt != nil { freezeElapsedTime() }
         if let id = activeRecordID { insights?.stopRecording(id) }
         sessionState = .stopping
         statusMessage = String(localized: "Finishing…")
 
-        await tearDownPipelines()
-        sealOpenTurn()
-        let translationsFinished = await translation.waitUntilIdle(timeout: .seconds(5))
-        let endedAt = currentEndedAt()
+        let task = Task<Bool, Never> { @MainActor in
+            let translationsFinished = await finishCapturePipelines(preserveSpeakerTracker: false)
+            let endedAt = currentEndedAt()
 
-        guard let record = activeRecord, let history else {
+            guard let record = activeRecord, let history else {
+                resetSession(keepingTranscript: true)
+                return true
+            }
+            do {
+                try history.finish(record, sections: store.sections, endedAt: endedAt)
+            } catch {
+                sessionState = .paused
+                statusMessage = String(localized: "Could not save the meeting. Try ending it again: \(error.localizedDescription)")
+                return false
+            }
+
+            selectedHistoryRecord = record
             resetSession(keepingTranscript: true)
-            return
+            statusMessage = translationsFinished ? "" : String(localized: "Source text saved; some translations are incomplete")
+            return true
         }
-        do {
-            try history.finish(record, sections: store.sections, endedAt: endedAt)
-        } catch {
-            sessionState = .paused
-            statusMessage = String(localized: "Could not save the meeting. Try ending it again: \(error.localizedDescription)")
-            return
+        activeTeardownTask = task
+        _ = await task.value
+        if activeTeardownTask == task {
+            activeTeardownTask = nil
         }
-
-        selectedHistoryRecord = record
-        resetSession(keepingTranscript: true)
-        statusMessage = translationsFinished ? "" : String(localized: "Source text saved; some translations are incomplete")
     }
 
     func startNewMeeting() async {
         guard await suspendCurrent() else { return }
         guard let history else { return }
         do {
-            let draft = try history.createDraft(languagePair: languagePair,
-                insightTemplates: defaultInsights.templatesForNewMeeting())
+            let draft = try history.createDraft(
+                translateToChinese: translateToChinese,
+                insightTemplates: defaultInsights.templatesForNewMeeting()
+            )
             mountDraft(draft)
             selectedHistoryRecord = nil
         } catch {
@@ -377,85 +432,195 @@ final class CaptureCoordinator {
         }
     }
 
-    func persistNow() {
+    @discardableResult
+    func persistNow() -> Bool {
         do {
             try persistActiveRecord(status: sessionState == .recording ? .recording : .paused)
+            return true
         } catch {
             statusMessage = String(localized: "Could not save: \(error.localizedDescription)")
+            return false
         }
     }
 
-    // MARK: - Capture pipelines
+    /// Graceful termination path invoked by `applicationShouldTerminate(.terminateLater)`:
+    /// flushes tail ASR, waits for pending translations up to `timeout`, saves SwiftData, and stops `llama-server`.
+    /// Returns `true` if state was persisted cleanly, `false` if saving failed.
+    @discardableResult
+    func prepareForTermination(timeout: Duration = .seconds(5)) async -> Bool {
+        switch sessionState {
+        case .recording:
+            return await pause(translationTimeout: timeout)
+        case .starting:
+            sessionID = UUID()
+            freezeElapsedTime()
+            sessionState = .paused
+            await abortPipelines()
+            return persistNow()
+        case .pausing, .stopping:
+            if let teardown = activeTeardownTask {
+                let saved = await teardown.value
+                await llamaManager?.stop()
+                return saved
+            }
+            let saved = persistNow()
+            await llamaManager?.stop()
+            return saved
+        case .paused, .idle:
+            let saved = persistNow()
+            await llamaManager?.stop()
+            return saved
+        }
+    }
 
-    private func startSystemPipeline(sessionID expectedSessionID: UUID) async throws {
-        let speech = makeSpeechEngine(for: .remote, sessionID: expectedSessionID)
-        let capture = SystemAudioCaptureSCK(
-            onAudio: speech.feed,
-            onError: { [weak self] error in
-                Task { @MainActor in
-                    await self?.handleCaptureError(
-                        error,
-                        speaker: .remote,
-                        sessionID: expectedSessionID
-                    )
+    func terminateExternalProcesses() {
+        llamaManager?.terminateImmediately()
+    }
+
+    /// Pure policy helper verifying whether microphone capture should open given source mode & mute state.
+    static func shouldOpenMicrophone(sourceMode: AudioSourceMode, captionMyMic: Bool) -> Bool {
+        sourceMode.includesMicrophone && captionMyMic
+    }
+
+    func applyFinishedSpeakerTracker(_ tracker: SpeakerTracker?, preserve: Bool) {
+        if !preserve {
+            meetingSpeakerTracker = nil
+        } else if let tracker {
+            meetingSpeakerTracker = tracker
+        }
+    }
+
+    // MARK: - Capture & Local 5-Model Pipelines
+
+    private func startCapturePipelines(
+        sessionID expectedSessionID: UUID,
+        clockOffsetSeconds: Double,
+        restoredSections: [Section]
+    ) async throws {
+        guard let llamaManager else { return }
+        store.paragraphConfig = engineSettings.paragraphConfig
+        let effectiveVocabulary = activeRecord?.effectiveVocabulary(global: globalVocabulary) ?? globalVocabulary
+        let captureClock = MeetingCaptureClock(baseOffsetSeconds: clockOffsetSeconds)
+        let pipelineConfig = LocalPipelineConfiguration(
+            modelsDirectoryURL: engineSettings.modelsDirectoryURL,
+            translateToChinese: translateToChinese,
+            draftTranslationEnabled: engineSettings.draftTranslationEnabled,
+            commitModelFilename: engineSettings.commitModelFilename,
+            needsDiarization: engineSettings.needsDiarization,
+            speakerTrackerConfig: engineSettings.speakerTrackerConfig,
+            initialSpeakerTracker: meetingSpeakerTracker,
+            vadChunkedConfig: engineSettings.vadChunkedConfig,
+            vadMinSilenceSeconds: engineSettings.asrMinSilenceSeconds,
+            translationSchedulerConfig: engineSettings.translationSchedulerConfig,
+            powerSavingMode: engineSettings.powerSavingMode,
+            latencyEventLogEnabled: engineSettings.latencyEventLogEnabled,
+            vocabulary: effectiveVocabulary,
+            captureClock: captureClock,
+            initialNextSentenceID: store.nextSectionID,
+            restoredSections: restoredSections
+        )
+
+        let localPipeline = LocalSpeechPipeline(
+            config: pipelineConfig,
+            llamaManager: llamaManager,
+            onStatus: { [weak self] message in
+                await MainActor.run { [weak self] in
+                    guard let self, self.sessionID == expectedSessionID else { return }
+                    self.statusMessage = message
+                }
+            },
+            onBoardPublish: { [weak self] snapshot in
+                await MainActor.run { [weak self] in
+                    guard let self, self.sessionID == expectedSessionID else { return }
+                    self.store.applyBoardSnapshot(snapshot)
+                    self.tickInsights()
                 }
             }
         )
-        systemSpeech = speech
-        systemCapture = capture
-        try await speech.load()
+        self.pipeline = localPipeline
+
+        try await localPipeline.start()
         guard expectedSessionID == sessionID, sessionState == .starting else {
-            await speech.stop()
+            await localPipeline.abort()
             throw CancellationError()
         }
-        try await capture.start()
-        guard expectedSessionID == sessionID, sessionState == .starting else {
-            await capture.stop()
-            await speech.stop()
-            throw CancellationError()
+
+        let sourceMode = engineSettings.audioSource
+        if sourceMode.includesSystemAudio {
+            let feed = try await localPipeline.openSystemChannel()
+            let capture = SystemAudioCaptureSCK(
+                onAudio: { samples, rate in
+                    feed.send(samples, sampleRate: rate)
+                },
+                onError: { [weak self] error in
+                    Task { @MainActor in
+                        await self?.handleCaptureError(error, isSystem: true, sessionID: expectedSessionID)
+                    }
+                }
+            )
+            systemCapture = capture
+            try await capture.start()
+            guard expectedSessionID == sessionID, sessionState == .starting else {
+                await capture.stop()
+                await localPipeline.abort()
+                throw CancellationError()
+            }
+        }
+
+        if Self.shouldOpenMicrophone(sourceMode: sourceMode, captionMyMic: captionMyMic) {
+            do {
+                try await startMicrophoneCapture(
+                    pipeline: localPipeline,
+                    sessionID: expectedSessionID
+                )
+            } catch {
+                if sourceMode == .microphone {
+                    throw error
+                }
+                guard sessionID == expectedSessionID, sessionState == .starting else { throw error }
+                captionMyMic = false
+                if !(error is CancellationError) {
+                    statusMessage = String(localized: "Microphone unavailable; recording system audio only: \(error.localizedDescription)")
+                }
+            }
         }
     }
 
-    private func startMicrophonePipeline(sessionID expectedSessionID: UUID) async throws {
+    private func startMicrophoneCapture(
+        pipeline: LocalSpeechPipeline,
+        sessionID expectedSessionID: UUID
+    ) async throws {
         guard microphoneCapture == nil else { return }
-        let speech = makeSpeechEngine(for: .mine, sessionID: expectedSessionID)
+        let feed = try await pipeline.openMicrophoneChannel()
         let capture = MicrophoneCapture()
-        capture.onAudio = speech.feed
+        capture.onAudio = { samples, rate in
+            feed.send(samples, sampleRate: rate)
+        }
         capture.onError = { [weak self] error in
             Task { @MainActor in
-                await self?.handleCaptureError(
-                    error,
-                    speaker: .mine,
-                    sessionID: expectedSessionID
-                )
+                await self?.handleCaptureError(error, isSystem: false, sessionID: expectedSessionID)
             }
         }
-        microphoneSpeech = speech
         microphoneCapture = capture
 
         do {
-            try await speech.load()
+            try await capture.start(deviceUID: engineSettings.microphoneDeviceUID)
             guard expectedSessionID == sessionID,
-                  captionMyMic,
-                  sessionState == .starting || sessionState == .recording else {
-                throw CancellationError()
-            }
-            try await capture.start()
-            guard expectedSessionID == sessionID,
-                  captionMyMic,
                   sessionState == .starting || sessionState == .recording else {
                 throw CancellationError()
             }
         } catch {
             capture.stop()
-            await speech.stop()
             if microphoneCapture === capture { microphoneCapture = nil }
-            if microphoneSpeech === speech { microphoneSpeech = nil }
+            await pipeline.closeMicrophoneChannel()
             throw error
         }
     }
 
-    private func tearDownPipelines() async {
+    private func finishCapturePipelines(
+        preserveSpeakerTracker: Bool,
+        translationTimeout: Duration = .seconds(5)
+    ) async -> Bool {
         autosaveTask?.cancel()
         autosaveTask = nil
 
@@ -464,32 +629,57 @@ final class CaptureCoordinator {
         self.systemCapture = nil
         microphoneCapture = nil
 
-        await systemSpeech?.stop()
-        await microphoneSpeech?.stop()
-        systemSpeech = nil
-        microphoneSpeech = nil
+        let currentPipeline = pipeline
+        pipeline = nil
+        if let currentPipeline {
+            let result = await currentPipeline.finishAndStop(translationTimeout: translationTimeout)
+            applyFinishedSpeakerTracker(result.speakerTracker, preserve: preserveSpeakerTracker)
+            return result.translationsDone
+        }
+        applyFinishedSpeakerTracker(nil, preserve: preserveSpeakerTracker)
+        return true
     }
 
-    private func stopMicrophonePipeline() async {
-        let capture = microphoneCapture
-        let speech = microphoneSpeech
+    private func abortPipelines() async {
+        autosaveTask?.cancel()
+        autosaveTask = nil
+
+        if let systemCapture { await systemCapture.stop() }
+        microphoneCapture?.stop()
+        self.systemCapture = nil
         microphoneCapture = nil
-        microphoneSpeech = nil
+
+        let currentPipeline = pipeline
+        pipeline = nil
+        await currentPipeline?.abort()
+    }
+
+    private func stopMicrophoneCapture() async {
+        let capture = microphoneCapture
+        microphoneCapture = nil
         capture?.stop()
-        await speech?.stop()
-        if !captionMyMic { sealTurn(.mine) }
+        await pipeline?.closeMicrophoneChannel()
     }
 
     func setCaptionMyMic(_ enabled: Bool) async {
+        guard engineSettings.audioSource.includesMicrophone else {
+            captionMyMic = false
+            return
+        }
         guard enabled != captionMyMic, !isChangingMicrophone else { return }
         isChangingMicrophone = true
         defer { isChangingMicrophone = false }
         captionMyMic = enabled
-        guard sessionState == .recording else { return }
+        guard sessionState == .recording, let pipeline else { return }
         if enabled {
             let expectedSessionID = sessionID
             do {
-                try await startMicrophonePipeline(sessionID: expectedSessionID)
+                try await startMicrophoneCapture(
+                    pipeline: pipeline,
+                    sessionID: expectedSessionID
+                )
+                guard sessionID == expectedSessionID, sessionState == .recording else { return }
+                statusMessage = listeningStatusText()
             } catch {
                 guard sessionID == expectedSessionID else { return }
                 captionMyMic = false
@@ -498,129 +688,61 @@ final class CaptureCoordinator {
                 }
             }
         } else {
-            await stopMicrophonePipeline()
+            await stopMicrophoneCapture()
+            if sessionState == .recording {
+                statusMessage = listeningStatusText()
+            }
         }
     }
 
-    private func makeSpeechEngine(for speaker: Speaker, sessionID expectedSessionID: UUID) -> NativeSpeechEngine {
-        NativeSpeechEngine(
-            localeID: sourceLanguage.localeID,
-            contextualStrings: activeVocabulary,
-            onInterim: { [weak self] text in
-                await self?.receiveInterim(text, speaker: speaker, sessionID: expectedSessionID)
-            },
-            onCommit: { [weak self] text in
-                await self?.receiveCommit(text, speaker: speaker, sessionID: expectedSessionID)
-            },
-            onStatus: { [weak self] status in
-                guard speaker == .remote else { return }
-                await self?.receiveSpeechStatus(status, sessionID: expectedSessionID)
-            }
-        )
+    /// Hot-switch microphone input device without interrupting the active meeting.
+    func selectMicrophoneDevice(uid: String) {
+        engineSettings.microphoneDeviceUID = uid
+        guard sessionState == .recording, let microphoneCapture else { return }
+        do {
+            try microphoneCapture.switchDevice(uid: uid)
+        } catch {
+            statusMessage = String(localized: "Could not switch microphone: \(error.localizedDescription)")
+        }
     }
 
-    private func receiveInterim(_ text: String, speaker: Speaker, sessionID expectedSessionID: UUID) {
-        guard sessionID == expectedSessionID else { return }
-        handleInterim(text, speaker: speaker)
-    }
-
-    private func receiveCommit(_ text: String, speaker: Speaker, sessionID expectedSessionID: UUID) {
-        guard sessionID == expectedSessionID else { return }
-        handleCommit(text, speaker: speaker)
-    }
-
-    private func receiveSpeechStatus(_ status: String, sessionID expectedSessionID: UUID) {
-        guard sessionID == expectedSessionID else { return }
-        statusMessage = status
+    func listeningStatusText() -> String {
+        switch engineSettings.audioSource {
+        case .system: String(localized: "Listening to system audio…")
+        case .microphone:
+            captionMyMic
+                ? String(localized: "Listening to microphone…")
+                : String(localized: "Microphone muted")
+        case .both:
+            captionMyMic
+                ? String(localized: "Listening to system audio and microphone…")
+                : String(localized: "Listening to system audio…")
+        }
     }
 
     private func handleCaptureError(
         _ error: Error,
-        speaker: Speaker,
+        isSystem: Bool,
         sessionID expectedSessionID: UUID
     ) async {
         guard sessionID == expectedSessionID else { return }
         guard sessionState == .recording || sessionState == .starting else { return }
-        if speaker == .remote {
+        if isSystem {
             statusMessage = String(localized: "System audio error: \(error.localizedDescription)")
         } else {
             statusMessage = String(localized: "Microphone error; microphone captions stopped: \(error.localizedDescription)")
             captionMyMic = false
-            await stopMicrophonePipeline()
+            await stopMicrophoneCapture()
         }
-    }
-
-    // MARK: - Transcript and translation
-
-    private func handleInterim(_ text: String, speaker: Speaker) {
-        guard sessionState == .recording || sessionState == .starting else { return }
-        updateCaptions(store.updateSource(text, speaker: speaker, isFinal: false))
-    }
-
-    private func handleCommit(_ text: String, speaker: Speaker) {
-        guard sessionState != .idle else { return }
-        updateCaptions(store.updateSource(text, speaker: speaker, isFinal: true))
-        tickInsights()
-    }
-
-    private func updateCaptions(_ sectionIDs: [Int]) {
-        for id in sectionIDs {
-            if languagePair.needsTranslation { scheduleTranslation(id: id) }
-            else { store.setNativeCaption(id: id) }
-        }
-        scheduleDraftCommit()
-    }
-
-    private func scheduleDraftCommit() {
-        captionCommitTask?.cancel()
-        captionCommitTask = nil
-        guard let deadline = store.nextDraftCommitDeadline else { return }
-        let expectedSessionID = sessionID
-        captionCommitTask = Task { @MainActor [weak self] in
-            do { try await ContinuousClock().sleep(until: deadline) }
-            catch is CancellationError { return }
-            catch { preconditionFailure("Caption clock failed: \(error)") }
-            guard let self, self.sessionID == expectedSessionID else { return }
-            let ready = self.store.commitReadyDrafts()
-            self.updateCaptions(ready)
-        }
-    }
-
-    private func sealTurn(_ speaker: Speaker) {
-        updateCaptions(store.endTurn(speaker))
-    }
-
-    private func sealOpenTurn() {
-        sealTurn(.remote)
-        sealTurn(.mine)
-    }
-
-    private func scheduleTranslation(id: Int) {
-        guard languagePair.needsTranslation else { return }
-        guard let section = store.section(id: id), !section.sourceText.isEmpty else {
-            translation.cancel(sectionId: id)
-            return
-        }
-        guard let generation = store.beginTranslation(id: id) else { return }
-        translation.enqueue(
-            sessionID: sessionID,
-            generation: generation,
-            sectionId: id,
-            source: section.sourceText
-        )
     }
 
     // MARK: - Persistence and state helpers
 
     private func beginFreshSession() {
-        captionCommitTask?.cancel()
-        captionCommitTask = nil
-        translation.cancelPending()
-        translation.restart()
         sessionID = UUID()
-        activeVocabulary = sourceLanguage == .english
-            ? (activeRecord?.effectiveVocabulary(global: globalVocabulary) ?? globalVocabulary) : []
+        meetingSpeakerTracker = nil
         store.clear()
+        store.paragraphConfig = engineSettings.paragraphConfig
         let now = Date()
         sessionStartedAt = now
         meetingStartedAt = now
@@ -693,7 +815,7 @@ final class CaptureCoordinator {
     private func persistActiveRecord(status: MeetingStatus) throws {
         guard let record = activeRecord, let history else { return }
         if record.meetingStatus == .draft {
-            record.language = languagePair.rawValue
+            record.language = MeetingRecord.persistedLanguageValue(translateToChinese: translateToChinese)
             try history.save()
             return
         }
@@ -703,15 +825,6 @@ final class CaptureCoordinator {
             endedAt: currentEndedAt(),
             status: status
         )
-    }
-
-    private func persistTranslationIfPaused() {
-        guard sessionState == .paused else { return }
-        do {
-            try persistActiveRecord(status: .paused)
-        } catch {
-            statusMessage = String(localized: "Could not save translations: \(error.localizedDescription)")
-        }
     }
 
     private func suspendCurrent() async -> Bool {
@@ -737,18 +850,22 @@ final class CaptureCoordinator {
         try history?.setStatus(record, .paused)
         resetSession(keepingTranscript: false)
         let lines = record.lines.sorted { $0.orderIndex < $1.orderIndex }
+        store.paragraphConfig = engineSettings.paragraphConfig
         store.restore(sections: lines.map { line in
             (
                 id: line.sectionId,
-                speaker: Speaker(persistedValue: line.speaker),
+                speaker: line.speakerIdentity,
                 source: line.sourceText,
                 target: line.targetText,
-                startedAt: line.spokenAt
+                startedAt: line.spokenAt,
+                segmentID: line.segmentId,
+                startOffsetSec: line.startOffsetSec,
+                endOffsetSec: line.endOffsetSec
             )
-        })
+        }, translateToChinese: record.translateToChinese)
         sessionID = UUID()
-        sourceLanguage = record.languagePair.source
-        targetLanguage = record.languagePair.target
+        engineSettings.translateToChinese = record.translateToChinese
+        modelManager.refreshStatus()
         meetingStartedAt = record.startedAt
         pausedElapsed = max(0, record.endedAt.timeIntervalSince(record.startedAt))
         sessionStartedAt = nil
@@ -767,12 +884,12 @@ final class CaptureCoordinator {
 
     private func mountDraft(_ record: MeetingRecord) {
         resetSession(keepingTranscript: false)
-        sourceLanguage = record.languagePair.source
-        targetLanguage = record.languagePair.target
+        engineSettings.translateToChinese = record.translateToChinese
+        modelManager.refreshStatus()
         activeRecord = record
     }
 
-    func saveDraftLanguages() {
+    func saveDraftSettings() {
         guard activeRecord?.meetingStatus == .draft else { return }
         persistNow()
     }
@@ -781,7 +898,7 @@ final class CaptureCoordinator {
         if let id = activeRecordID { insights?.stopRecording(id) }
         autosaveTask?.cancel()
         autosaveTask = nil
-        translation.cancelPending()
+        meetingSpeakerTracker = nil
         sessionID = UUID()
         activeRecord = nil
         sessionStartedAt = nil

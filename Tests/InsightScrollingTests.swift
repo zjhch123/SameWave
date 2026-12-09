@@ -8,7 +8,7 @@ final class InsightScrollingTests: XCTestCase {
     func testMixedHeightInsightsKeepDocumentHeightAndScrollPosition() async throws {
         let defaults = Phase2Fixture.defaults(self)
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let overview = try XCTUnwrap(record.orderedDefinitions.first)
         try history.appendInsight(Phase2Fixture.snapshot(record: record, configuration: overview.configuration))
         for index in 0..<8 {
