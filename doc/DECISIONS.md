@@ -16,6 +16,49 @@ Naming maintenance: historical project identifiers and file paths use current Sa
 
 ---
 
+<a id="dec-20261209-002"></a>
+## DEC-20261209-002: Remove live height reservation and separate English/Chinese caption slots
+
+- **Date:** 2026-12-09
+- **Status:** Accepted
+- **Scope:** Live subtitle rendering (`CaptionsView`, `FloatingSubtitleView`) and single-line text sanitization
+- **Replaces:** Live height reservation (`CaptionHeightReservation`) and untranslated English fallback inside the 25 pt primary Chinese slot retained from [DEC-20260917-002](#dec-20260917-002) and noted in [DEC-20260917-005](#dec-20260917-005).
+- **Context:** In live bilingual meetings on the 5-model pipeline, users observed a persistent blank line between the 25 pt Chinese translation and the 14 pt English source underneath. Two legacy Apple Translation behaviors caused this: (1) `CaptionHeightReservation` monotonically locked `reservedHeight = max(reservedHeight, size.height)` on both the primary text block and paragraph container, never shrinking back down; (2) before Chinese arrived (or when a new untranslated sentence joined an existing translated paragraph), `CaptionParagraphRow` rendered English in the 25 pt Chinese slot while hiding the 14 pt English block at `.opacity(0)`. Because 25 pt English wraps to roughly twice as many lines as 25 pt Chinese (and Opus-MT drafts can also wrap one line taller than finalized Qwen Chinese), the height lock permanently preserved a blank-line gap. Keeping natural heights and strictly dedicated English and Chinese slots eliminates both defects.
+- **Decision:**
+  1. Remove `CaptionHeightReservation` completely from `Sources/Meeting/CaptionsView.swift` so live paragraphs always measure at natural height across `CaptionsView`, `FloatingSubtitleView`, and `HistoryTranscriptView`.
+  2. Use dedicated language slots in `CaptionParagraphRow`: in bilingual mode (`hideSourceEcho == false`), render the 25 pt Chinese block strictly from Chinese spans (omitted while empty; never stuffed with untranslated English) and render the 14 pt English block immediately at full opacity whenever English exists. In English-only mode (`hideSourceEcho == true`), render English directly as the single 25 pt primary block with no duplicate echo.
+  3. Keep `FloatingSubtitleView` consistent with the same layout rules: preserve fixed two-column geometry in Side-by-Side mode before Chinese arrives, skip empty badge-only rows when `overlayShowEnglish` is off and Chinese has not yet arrived, and apply natural vertical sizing without height locks.
+  4. Sanitize single-line caption strings across `QwenIncrementalTranslator` (using `Character.isNewline` so CRLF `\r\n` grapheme clusters are handled), `OpusMTTranslator`, `ParakeetRecognizer`, `TranslationScheduler`, and `SubtitleParagraphText` so embedded newlines or whitespace-only targets never create blank lines.
+- **Rejected alternatives:** Resetting `CaptionHeightReservation` only on finalization (still leaves blank gaps during bilingual multi-sentence growth and duplicates untranslated English into the Chinese slot); keeping English-in-primary fallback with no height lock (still causes jarring 25 pt-to-14 pt visual jumps and mixed-language primary blocks when sentence 2 begins speaking in the same paragraph).
+- **Rationale/tradeoffs:** Natural heights with dedicated English/Chinese slots eliminate blank lines completely, stop untranslated English from polluting the Chinese slot, and unify rendering semantics across `CaptionsView` and `FloatingSubtitleView`. When a paragraph grows or shrinks at the bottom while following live captions, `CaptionsView` keeps scrolling pinned to the bottom; when reading earlier history, auto-scroll remains suspended.
+- **Impact:** Removes dead `CaptionHeightReservation` state, updates native layout tests in `CaptionPresentationTests` to verify zero blank-line gaps and natural shrinking against freshly mounted baselines, and adds newline/whitespace sanitization tests in `CaptionStoreTests` and `FiveModelPipelineTests`. No persistence schema or localization catalog changes are required.
+- **Validation:** Verified with `xcodegen generate`, unsigned Debug build (`SWIFT_STRICT_CONCURRENCY=complete`, zero warnings in `Sources/`), full `SameWaveTests` (`en/US`) and Chinese localization/rendering suite (`zh-Hans/CN`), `check_english.py`, `check_localizations.py --stringsdata`, and signed `~/Desktop/SameWave.app` install/launch/codesign checks.
+- **Files:** `Sources/Meeting/CaptionsView.swift`, `Sources/App/FloatingSubtitleView.swift`, `Sources/Meeting/CaptionParagraph.swift`, `Sources/Engine/QwenIncrementalTranslator.swift`, `Sources/Engine/OpusMTTranslator.swift`, `Sources/Engine/SherpaOnnxWrappers.swift`, `Sources/Engine/TranslationScheduler.swift`, `Tests/CaptionPresentationTests.swift`, `Tests/CaptionStoreTests.swift`, `Tests/FiveModelPipelineTests.swift`, and `doc/*`.
+
+---
+
+<a id="dec-20261209-001"></a>
+## DEC-20261209-001: Replace Apple Speech and Apple Translation with a pure Swift 6 + XCFramework 5-model local pipeline
+
+- **Date:** 2026-12-09
+- **Status:** Accepted
+- **Scope:** Local ASR, VAD, speaker diarization, simultaneous translation, model management, floating subtitle panel, and English-only meeting scope
+- **Replaces:** Apple `Speech` (`NativeSpeechEngine`, `CustomSpeechLanguageModel`), Apple `Translation` (`TranslationBridge`, `TranslationPump`), 4-way `MeetingLanguage`/`MeetingLanguagePair`, and text-only boundary/paragraph heuristics in [DEC-20260917-003](#dec-20260917-003) and [DEC-20260917-002](#dec-20260917-002). Native single-`NSTextView` history rendering ([DEC-20260917-005](#dec-20260917-005)), isolated SwiftData storage with foreign-model preflight, and bilingual English/Simplified Chinese UI localization remain adopted.
+- **Context:** Apple Speech's interim hypotheses lacked fine-grained acoustic VAD timing and multi-speaker remote diarization, and Apple Translation rewrote full clauses on every update without monotonic prefix locking. A five-model local stack (Silero VAD + Parakeet-TDT 0.6B v2 int8 + NeMo TitaNet-small + Opus-MT CPU INT8 + Qwen3.5-2B Metal GPU via `llama-server`) provides acoustic turn timing, online remote speaker labeling, and monotonic Assistant-Prefill simultaneous translation entirely on-device.
+- **Decision:** Replace Apple `Speech` and `Translation` completely with a pure Swift 6 + XCFramework implementation (no Rust toolchain):
+  1. Package `SherpaOnnx.xcframework` (official v2.0.3 arm64 static libraries with namespaced `Headers/SherpaOnnx/`) and `CTranslate2Bridge.xcframework` (CTranslate2 v4.9.2 + SentencePiece v0.2.1 with `ld -r -exported_symbol` localization to avoid protobuf-lite collisions and namespaced `Headers/CTranslate2Bridge/`), plus official `llama-server` (`b11785`) + `@loader_path` dylibs embedded under `Contents/Helpers/llama/` and signed with `--options runtime`.
+  2. Restrict meeting transcription to English with a single **Translate to Chinese** toggle (`ON` = English → Simplified Chinese, `OFF` = English-only with no Opus-MT or `llama-server` loaded), while preserving bilingual English/Simplified Chinese app UI.
+  3. Share a single `ParakeetRecognizer` actor instance across dual-channel System Audio and Microphone `VadChunkedASR` pipelines. Label microphone deterministically as `You`; run `SpeakerDiarizer` (`TitaNet-small`) on system audio for remote speakers (`S1`, `S2`, …) with 1.5 s provisional peek and sliding-window finalization. Boost personal + meeting vocabulary via generated `bpe.vocab` + `modified_beam_search` hotwords and Qwen glossary prompt injection.
+  4. Schedule 3-stage translation (`OpusMTTranslator` draft → `QwenIncrementalTranslator` Assistant-Prefill commit with character-level `LocalAgreement-2` → final completion) with non-shrinking `chineseParts()` and acoustic silence/speaker paragraphing shared across the main stage, native `NSPanel` floating subtitle window (Stacked/Side-by-Side, click-through lock with `⌘⇧L`/menu bar unlock, all Spaces), and SwiftData history (`startOffsetSec`/`endOffsetSec` optional lightweight columns).
+  5. Isolate C/C++ handles inside Swift 6 actors pinned to QoS-configured `DispatchSerialQueue` executors with RAII owner boxes — zero `@unchecked Sendable` or `nonisolated(unsafe)`.
+- **Rejected alternatives:** Embedding a Rust FFI crate (unnecessary toolchain and build complexity for a Swift app); retaining Apple Speech/Translation behind a fallback switch (violates zero-backward-compatibility rule); mixing system + mic audio into one stream before ASR/diarization (loses deterministic `You` identity and degrades overlapping speech).
+- **Rationale/tradeoffs:** Delivers true acoustic VAD timing, multi-speaker remote diarization, monotonic non-shrinking simultaneous Chinese translation, vocabulary hotword boosting, and full offline control without Apple Speech authorization prompts. Trades zero-download footprint for a ~2.2 GB one-time local model download (automated via `ModelManager` with Hugging Face/ModelScope speed probe and failover) and Apple Silicon arm64 builds.
+- **Impact:** Removes `Speech` and `Translation` framework imports and `NSSpeechRecognitionUsageDescription`; preserves the six-entity SwiftData schema and foreign-model guard while adding optional acoustic offset columns; updates Settings with Subtitles and Models tabs plus Power Saving and Audio Capture controls; replaces PR #43 with an integrated native floating subtitle panel.
+- **Validation:** Verified `scripts/build_sherpa_xcframework.sh`, `scripts/build_ctranslate2_xcframework.sh`, and `scripts/fetch_llama_server.sh`; downloaded and byte-verified all 12 models; passed unsigned Debug build, 261/261 English/US XCTests, 12/12 Simplified Chinese/CN localization/rendering tests, real 5-model local audio smoke test (`763 ms` CPU load, `4058 ms` Qwen Metal load, `213 ms` TitaNet `S1`, `111 ms` Opus-MT draft, `359 ms` Qwen partial+final with locked prefix), `check_english.py` + `check_localizations.py --stringsdata` (430 translations), and signed `~/Desktop/SameWave.app` install/launch/codesign/accessibility verification.
+- **Files:** `Sources/Engine/*`, `Sources/Capture/MicrophoneCapture.swift`, `Sources/Meeting/*`, `Sources/History/*`, `Sources/Insights/*`, `Sources/App/*`, `scripts/build_sherpa_xcframework.sh`, `scripts/build_ctranslate2_xcframework.sh`, `scripts/fetch_llama_server.sh`, `project.yml`, `build.sh`, `Tests/FiveModelPipelineTests.swift`, `Tests/RealFiveModelSmokeTests.swift`, `README.md`, and `doc/*`.
+
+---
+
 <a id="dec-20260917-005"></a>
 ## DEC-20260917-005: Render saved history as one native text document
 
@@ -53,7 +96,7 @@ Naming maintenance: historical project identifiers and file paths use current Sa
 ## DEC-20260917-003: Confirm boundaries independently and translate each unit's own source
 
 - **Date:** 2026-09-17
-- **Status:** Accepted
+- **Status:** Superseded by [DEC-20261209-001](#dec-20261209-001).
 - **Scope:** Live boundary confirmation, late source partitioning, translation input, and dispatch cadence
 - **Replaces:** The 240 ms promotion, smaller word/character guards, immutable ownership inside the newest open unit, preceding-context translation, and uniform 60 ms cadence in [DEC-20260917-001](#dec-20260917-001). The short-final and paragraph decisions in [DEC-20260917-002](#dec-20260917-002) remain adopted with these boundary rules.
 - **Context:** Real Apple Speech sometimes adds temporary punctuation and supplies later sentence boundaries after several following words. Small character cuts separated "while the current" from "sentence continues to grow". Translating preceding context with a synthetic separator repeated an earlier clause in the new unit's target. The user requires translations during speech and approved improving confirmation, clause completeness, and translation input.
@@ -70,7 +113,7 @@ Naming maintenance: historical project identifiers and file paths use current Sa
 ## DEC-20260917-002: Present independent translation units as continuous paragraphs
 
 - **Date:** 2026-09-17
-- **Status:** Accepted
+- **Status:** Superseded for Apple Speech text-only heuristics by [DEC-20261209-001](#dec-20261209-001); continuous paragraph presentation shared across live and history remains adopted via acoustic silence and speaker-change boundaries.
 - **Scope:** Short ASR finals, live paragraph identity, and live/history transcript presentation
 - **Replaces:** One visible row per Section and unconditional final-result sealing in [DEC-20260917-001](#dec-20260917-001). Independent translation, punctuation promotion, coalescing, word ownership, and reader-controlled following remain adopted.
 - **Context:** The user's ended-meeting screenshot showed "I'd now like", "to", and "quote from" as separate tall blocks with repeated speaker/time headers. ASR finality can describe a short stable fragment; translation granularity also need not determine paragraph layout.

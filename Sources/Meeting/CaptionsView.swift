@@ -1,17 +1,14 @@
 import SwiftUI
 
-/// Renders chronological speaker turns, using source until a translation arrives.
+/// Renders chronological speaker paragraphs with dedicated translation and source blocks.
 struct CaptionsView: View {
     let store: CaptionStore
     var isListening = false
     /// A status / error line (permission prompt, model download, capture failure) shown
     /// in the empty state. MeetingStage also keeps it visible above populated captions.
     var statusMessage: String = ""
-    /// True when source and target languages match, so the recognized text IS the caption
-    /// and there is no translation. The large primary line already shows that source, so the muted
-    /// "source" echo underneath would be a verbatim duplicate — suppress it entirely.
-    /// (Equality alone can't be relied on: an OPEN section's growing interim briefly
-    /// diverges from the last native-caption snapshot, flashing the echo.)
+    /// True in English-only mode (`translateToChinese == false`): renders English directly
+    /// as the single 25pt primary text block with no Chinese block or duplicate source echo.
     var hideSourceEcho: Bool = false
 
     // Apple design-system palette (mirrors the reference index.html tokens). Only the
@@ -24,6 +21,48 @@ struct CaptionsView: View {
     static let borderSoft  = Color(red: 0.910, green: 0.910, blue: 0.929)   // #e8e8ed
     static let accent      = Color(red: 0.0,   green: 0.443, blue: 0.890)   // #0071e3
     static let danger      = Color(red: 0.863, green: 0.149, blue: 0.149)   // #dc2626
+
+    /// Distinct accessible color for each speaker badge across stage, history, and floating panel.
+    static func speakerColor(for speaker: Speaker) -> Color {
+        switch speaker {
+        case .mine:
+            return accent
+        case .remote(let label):
+            guard let label, !label.isEmpty else { return meta }
+            let digits = label.filter(\.isNumber)
+            let number = Int(digits) ?? 1
+            let palette: [Color] = [
+                Color(red: 0.788, green: 0.478, blue: 0.0),    // amber
+                Color(red: 0.055, green: 0.514, blue: 0.678),  // teal-blue
+                Color(red: 0.212, green: 0.557, blue: 0.251),  // green
+                Color(red: 0.745, green: 0.212, blue: 0.447),  // rose
+                Color(red: 0.455, green: 0.302, blue: 0.725),  // purple
+            ]
+            return palette[(max(1, number) - 1) % palette.count]
+        }
+    }
+
+    /// Brighter badge palette for dark translucent floating subtitle surfaces.
+    static func overlaySpeakerBadgeColor(for speaker: Speaker) -> Color {
+        switch speaker {
+        case .mine:
+            return Color(red: 0.349, green: 0.678, blue: 1.0)     // #59ADFF
+        case .remote(let label):
+            guard let label, !label.isEmpty else {
+                return Color(red: 0.682, green: 0.718, blue: 0.769)
+            }
+            let digits = label.filter(\.isNumber)
+            let number = Int(digits) ?? 1
+            let palette: [Color] = [
+                Color(red: 0.957, green: 0.706, blue: 0.251),  // #F4B440 amber
+                Color(red: 0.498, green: 0.784, blue: 0.973),  // #7FC8F8 sky
+                Color(red: 0.725, green: 0.886, blue: 0.549),  // #B9E28C green
+                Color(red: 0.957, green: 0.624, blue: 0.737),  // #F49FBC pink
+                Color(red: 0.765, green: 0.694, blue: 0.882),  // #C3B1E1 lavender
+            ]
+            return palette[(max(1, number) - 1) % palette.count]
+        }
+    }
 
     /// HH:mm formatter for the per-line spoken time.
     static func timeString(_ date: Date) -> String { DateFormat.clock.string(from: date) }
@@ -56,7 +95,8 @@ struct CaptionsView: View {
         ScrollView(.vertical, showsIndicators: true) {
             LazyVStack(alignment: .leading, spacing: 24) {
                 ForEach(store.paragraphLayout.paragraphs) { paragraph in
-                    CaptionParagraphRow(sections: paragraph.sectionIDs.compactMap { store.section(id: $0) },
+                    CaptionParagraphRow(speaker: paragraph.speaker,
+                                        sections: paragraph.sectionIDs.compactMap { store.section(id: $0) },
                                         hideSourceEcho: hideSourceEcho)
                 }
             }
@@ -100,17 +140,25 @@ struct CaptionsView: View {
             Image(systemName: isListening ? "waveform" : "text.bubble")
                 .font(.system(size: 34))
                 .foregroundStyle(Self.meta.opacity(0.5))
-            Text(isListening ? String(localized: "Listening…") : String(localized: "Click Start below to begin live captions"))
-                .font(.system(size: 15))
-                .foregroundStyle(Self.muted)
-            // Surface setup status / errors (permission, model download, capture
-            // failure) so they're visible instead of silently dropped.
-            if !statusMessage.isEmpty {
-                Text(statusMessage)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Self.meta)
+            if isListening {
+                Text(statusMessage.isEmpty ? String(localized: "Listening…") : statusMessage)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Self.muted)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 40)
+            } else {
+                Text(String(localized: "Click Start below to begin live captions"))
+                    .font(.system(size: 15))
+                    .foregroundStyle(Self.muted)
+                // Surface setup status / errors (permission, model download, capture
+                // failure) so they're visible instead of silently dropped.
+                if !statusMessage.isEmpty {
+                    Text(statusMessage)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Self.meta)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 40)
+                }
             }
         }
     }
@@ -118,90 +166,112 @@ struct CaptionsView: View {
 }
 
 struct CaptionParagraphRow: View {
+    let speaker: Speaker
     let sections: [Section]
     let hideSourceEcho: Bool
 
-    private var source: String { TranscriptText.join(sections.map(\.sourceText)) }
-
-    private func primaryText(for section: Section) -> String {
-        let target = section.targetText.trimmed
-        return hideSourceEcho || section.translationState == .failed || target.isEmpty
-            ? section.sourceText : target
+    private static func hasVisibleTarget(_ section: Section) -> Bool {
+        !section.committedTarget.trimmed.isEmpty
+            || !section.pendingTarget.trimmed.isEmpty
+            || !section.targetText.trimmed.isEmpty
     }
 
-    private var primary: AttributedString {
+    private var chineseAttributed: AttributedString {
         var result = AttributedString()
         var previous = ""
         for section in sections {
-            let text = primaryText(for: section)
-            guard !text.isEmpty else { continue }
-            var span = AttributedString(TranscriptText.separator(between: previous, and: text) + text)
-            span.foregroundColor = section.contentState == .open ? CaptionsView.muted : CaptionsView.fg
-            result.append(span)
-            previous = text
+            SubtitleParagraphText.appendChinese(
+                section: section,
+                stableColor: CaptionsView.fg,
+                unstableColor: CaptionsView.muted,
+                into: &result,
+                previous: &previous
+            )
+        }
+        return result
+    }
+
+    private var englishAttributed: AttributedString {
+        var result = AttributedString()
+        var previous = ""
+        let committedColor = hideSourceEcho ? CaptionsView.fg : CaptionsView.muted
+        let tentativeColor = hideSourceEcho ? CaptionsView.muted : CaptionsView.meta.opacity(0.75)
+        for section in sections {
+            SubtitleParagraphText.appendEnglish(
+                section: section,
+                committedColor: committedColor,
+                tentativeColor: tentativeColor,
+                into: &result,
+                previous: &previous
+            )
         }
         return result
     }
 
     var body: some View {
-        let mine = sections.first?.speaker == .mine
         let failed = sections.contains { $0.translationState == .failed }
-        let showsSource = sections.contains { primaryText(for: $0) != $0.sourceText }
+        let failedWithoutTarget = sections.contains {
+            $0.translationState == .failed && !Self.hasVisibleTarget($0)
+        }
+        let chinese = hideSourceEcho ? AttributedString() : chineseAttributed
+        let english = englishAttributed
+        let hasChinese = !chinese.characters.isEmpty
+        let hasEnglish = !english.characters.isEmpty
+
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(mine ? String(localized: "You") : String(localized: "Speaker"))
+                Text(speaker.displayLabel)
                     .font(.system(size: 13, weight: .semibold))
                     .tracking(0.5)
-                    .foregroundStyle(mine ? CaptionsView.accent : CaptionsView.meta)
+                    .foregroundStyle(CaptionsView.speakerColor(for: speaker))
                 if let first = sections.first {
                     Text(CaptionsView.timeString(first.startedAt))
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(CaptionsView.meta.opacity(0.7))
                 }
                 if failed {
-                    Text("Translation failed · Showing source text")
-                        .font(.system(size: 11))
-                        .foregroundStyle(CaptionsView.danger)
+                    Text(
+                        failedWithoutTarget
+                            ? String(localized: "Translation failed · Showing source text")
+                            : String(localized: "Translation failed")
+                    )
+                    .font(.system(size: 11))
+                    .foregroundStyle(CaptionsView.danger)
                 }
             }
 
-            Text(primary)
-                .font(.system(size: 25, weight: .medium))
-                .tracking(-0.2)
-                .lineSpacing(4)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .modifier(CaptionHeightReservation())
+            if hideSourceEcho {
+                if hasEnglish {
+                    Text(english)
+                        .font(.system(size: 25, weight: .medium))
+                        .tracking(-0.2)
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                if hasChinese {
+                    Text(chinese)
+                        .font(.system(size: 25, weight: .medium))
+                        .tracking(-0.2)
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
 
-            if !hideSourceEcho && !source.isEmpty {
-                Text(source)
-                    .font(.system(size: 14))
-                    .foregroundStyle(CaptionsView.muted)
-                    .lineSpacing(2)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .opacity(showsSource ? 1 : 0)
-                    .accessibilityHidden(!showsSource)
+                if hasEnglish {
+                    Text(english)
+                        .font(.system(size: 14))
+                        .lineSpacing(2)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(CaptionHeightReservation())
         .transaction { $0.animation = nil }
-    }
-}
-
-private struct CaptionHeightReservation: ViewModifier {
-    @State private var reservedHeight: CGFloat = 0
-    @State private var measuredWidth: CGFloat = 0
-
-    func body(content: Content) -> some View {
-        content.fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                if abs(size.width - measuredWidth) > 1 {
-                    measuredWidth = size.width
-                    reservedHeight = size.height
-                } else { reservedHeight = max(reservedHeight, size.height) }
-            }
-            .frame(minHeight: reservedHeight, alignment: .topLeading)
     }
 }

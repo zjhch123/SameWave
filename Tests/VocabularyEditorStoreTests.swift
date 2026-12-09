@@ -124,8 +124,8 @@ final class VocabularyEditorStoreTests: XCTestCase {
 
     func testFailedMeetingWriteRestoresAffectedRowsWithoutRollingBackOtherEdits() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
-        let other = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
+        let other = try history.createDraft(translateToChinese: false)
         try history.replaceVocabulary(["XPay", "SwiftData"], in: record)
         let identities = Set(record.vocabulary.map(\.id))
         other.userTitle = "Pending title"
@@ -154,8 +154,8 @@ final class VocabularyEditorStoreTests: XCTestCase {
         let id: UUID
         do {
             let history = try MeetingHistoryStore(configuration: ModelConfiguration(url: url))
-            let record = try history.createDraft(languagePair: .englishToEnglish)
-            let other = try history.createDraft(languagePair: .englishToEnglish)
+            let record = try history.createDraft(translateToChinese: false)
+            let other = try history.createDraft(translateToChinese: false)
             id = record.id
             let coordinator = CaptureCoordinator(speechVocabularySettings: personal, defaults: defaults)
             coordinator.history = history

@@ -28,12 +28,6 @@ struct MainView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CaptionsView.bg)
         .ignoresSafeArea(.container, edges: .top)
-        .modifier(
-            TranslationPump(
-                bridge: coordinator.translation,
-                languagePair: coordinator.languagePair
-            )
-        )
         .animation(.easeOut(duration: 0.22), value: sidebarOpen)
     }
 }

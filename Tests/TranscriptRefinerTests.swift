@@ -30,15 +30,15 @@ final class TranscriptRefinerTests: XCTestCase {
         XCTAssertEqual(batches.map(\.count), [1, 1])
     }
 
-    func testTranslationPromptUsesSelectedDirection() {
+    func testTranslationPromptUsesEnglishToSimplifiedChinese() {
         let prompt = TranscriptRefiner.prompt(
-            languagePair: .simplifiedChineseToEnglish,
+            translateToChinese: true,
             configuredVocabulary: ["XPay", "M365 Copilot"],
             glossary: []
         )
 
-        XCTAssertTrue(prompt.contains("The source language is Simplified Chinese and the target language is English"))
-        XCTAssertTrue(prompt.contains("target must be in English"))
+        XCTAssertTrue(prompt.contains("The source language is English and the target language is Simplified Chinese"))
+        XCTAssertTrue(prompt.contains("target must be in Simplified Chinese"))
         XCTAssertTrue(prompt.contains("JSON object"))
         XCTAssertTrue(prompt.contains("glossary"))
         XCTAssertTrue(prompt.contains("lines"))
@@ -47,45 +47,31 @@ final class TranscriptRefinerTests: XCTestCase {
         XCTAssertTrue(prompt.contains("do not insert terms absent from the conversation"))
     }
 
-    func testSameLanguagePromptExplicitlyDisablesTranslation() {
+    func testEnglishOnlyPromptExplicitlyDisablesTranslation() {
         let prompt = TranscriptRefiner.prompt(
-            languagePair: .englishToEnglish,
+            translateToChinese: false,
             configuredVocabulary: [],
             glossary: []
         )
 
-        XCTAssertTrue(prompt.contains("The source and target languages are the same; do not translate"))
+        XCTAssertTrue(prompt.contains("Do not translate"))
         XCTAssertTrue(prompt.contains("Return null for target"))
         XCTAssertFalse(prompt.contains("translate it again"))
         XCTAssertTrue(prompt.contains("(No user vocabulary)"))
     }
 
-    func testEnglishPromptsPreserveEveryMeetingLanguagePair() {
-        for source in MeetingLanguage.allCases {
-            for target in MeetingLanguage.allCases {
-                let pair = MeetingLanguagePair(source: source, target: target)
-                let prompt = TranscriptRefiner.prompt(languagePair: pair, configuredVocabulary: [], glossary: [])
-                XCTAssertTrue(prompt.contains("source must remain in \(source.label)"))
-                if pair.needsTranslation {
-                    XCTAssertTrue(prompt.contains("target must be in \(target.label)"))
-                } else {
-                    XCTAssertTrue(prompt.contains("do not translate"))
-                    XCTAssertTrue(prompt.contains("Return null for target"))
-                }
-            }
-        }
-    }
-
-    func testDecodedLineStripsEchoedSpeakerPrefixes() throws {
+    func testDecodedLineStripsEchoedSpeakerPrefixesIncludingDiarizedLabels() throws {
         let data = try XCTUnwrap(
-            #"{"i":3,"source":" 对方： 不。","target":"Other party: No."}"#
+            #"{"i":3,"source":" S1: Let's ship Friday.","target":"S1: 我们周五发布。"}"#
                 .data(using: .utf8)
         )
 
         let line = try JSONDecoder().decode(TranscriptRefiner.RefinedLine.self, from: data)
 
-        XCTAssertEqual(line.source, "不。")
-        XCTAssertEqual(line.target, "No.")
+        XCTAssertEqual(line.source, "Let's ship Friday.")
+        XCTAssertEqual(line.target, "我们周五发布。")
+        XCTAssertEqual(TranscriptRefiner.strippingSpeakerPrefix(from: " 对方： 不。"), "不。")
+        XCTAssertEqual(TranscriptRefiner.strippingSpeakerPrefix(from: "Other party: No."), "No.")
     }
 
     func testSpeakerPrefixCleanupDoesNotStripOrdinaryFirstPersonText() {

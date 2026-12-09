@@ -40,7 +40,5 @@
 	<string>SameWave taps the audio of your meeting app to transcribe and translate it on-device.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Used only if you choose to caption your own microphone.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>SameWave uses on-device speech recognition to transcribe meeting audio.</string>
 </dict>
 </plist>

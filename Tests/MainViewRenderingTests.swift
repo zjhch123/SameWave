@@ -43,7 +43,7 @@ final class MainViewRenderingTests: XCTestCase {
         let defaults = Phase2Fixture.defaults(self)
         let history = try Phase2Fixture.history()
         let settings = AISettings(defaults: defaults)
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let coordinator = CaptureCoordinator(speechVocabularySettings: SpeechVocabularySettings(defaults: defaults), defaults: defaults)
         coordinator.history = history
         let title = chinese ? "会议准备" : "Meeting Preparation"
@@ -112,7 +112,7 @@ final class MainViewRenderingTests: XCTestCase {
         let labels = chinese ? ["发布前完成审核", "确认审核负责人"] : ["Complete review before launch", "Confirm the review owner"]
         let history = try Phase2Fixture.history()
         let defaults = Phase2Fixture.defaults(self)
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let configuration = InsightConfiguration(id: UUID(), title: "Launch Risks", prompt: "Identify risks", scope: .cumulative)
         let value = InsightSnapshotValue(id: UUID(), input: Phase2Fixture.input(record: record, configuration: configuration, kind: .manual),
             completedAt: .now, result: InsightResult(conclusion: conclusion, points: [point]))
@@ -160,7 +160,7 @@ final class MainViewRenderingTests: XCTestCase {
         let coordinator = CaptureCoordinator(speechVocabularySettings: vocabulary, defaults: defaults)
         coordinator.history = history
         let navigation = Phase2Fixture.settingsNavigation(settings, defaults: defaults)
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         record.userTitle = "Settings"
         await coordinator.loadSession(record)
         try await render(MainView(coordinator: coordinator).defaultAppStorage(defaults).environment(settings).environment(navigation)
@@ -182,30 +182,49 @@ final class MainViewRenderingTests: XCTestCase {
 
     func testChronologicalCaptionsShowSourceAndTranslationWithoutBusyText() async throws {
         let store = CaptionStore()
-        store.updateSource("The release is ready", speaker: .remote, isFinal: false, at: .now.advanced(by: .seconds(-2)))
-        store.updateSource("I have a question", speaker: .mine, isFinal: false)
-        store.updateSource("The release is ready for review", speaker: .remote, isFinal: false)
-        XCTAssertEqual(store.sections.map(\.sourceText), ["The release is ready", "I have a question", "for review"])
-        for section in store.sections { XCTAssertNotNil(store.beginTranslation(id: section.id)) }
+        var s0 = Section(id: 0, speaker: .remote(label: "S1"))
+        s0.startOffsetSec = 0.0
+        s0.endOffsetSec = 1.0
+        s0.committedSource = ["The release is ready"]
+        s0.translationState = .translating
+
+        var s1 = Section(id: 1, speaker: .mine)
+        s1.startOffsetSec = 1.2
+        s1.endOffsetSec = 2.0
+        s1.committedSource = ["I have a question"]
+        s1.translationState = .translating
+
+        var s2 = Section(id: 2, speaker: .remote(label: "S2"))
+        s2.startOffsetSec = 2.2
+        s2.endOffsetSec = 3.0
+        s2.committedSource = ["for review"]
+        s2.translationState = .translating
+
+        store.upsert(s0)
+        store.upsert(s1)
+        store.upsert(s2)
         try await render(CaptionsView(store: store, isListening: true),
             size: NSSize(width: 700, height: 500), name: "chronological-captions-pending",
-            expectedLabels: ["Speaker", "You", "The release is ready", "I have a question", "for review"],
+            expectedLabels: ["S1", "You", "S2", "The release is ready", "I have a question", "for review"],
             absentLabels: ["Translating"])
-        store.applyTranslation("Ready to release", id: 0, generation: store.sections[0].generation)
+
+        s0.committedTarget = "Ready to release"
+        s0.targetText = "Ready to release"
+        s0.translationState = .done
+        store.upsert(s0)
         try await render(CaptionsView(store: store, isListening: true),
             size: NSSize(width: 700, height: 500), name: "chronological-captions-complete",
             expectedLabels: ["Ready to release", "The release is ready", "I have a question", "for review"],
             absentLabels: ["Translating"])
-        store.updateSource("The release was ready for review", speaker: .remote, isFinal: false)
-        XCTAssertNotNil(store.beginTranslation(id: 0))
-        try await render(CaptionsView(store: store, isListening: true),
-            size: NSSize(width: 700, height: 500), name: "chronological-captions-progress",
-            expectedLabels: ["Ready to release", "The release was ready", "I have a question", "for review"],
-            absentLabels: ["Translating"])
-        store.failTranslation(id: 0, generation: store.sections[0].generation)
+
+        s0.committedTarget = ""
+        s0.pendingTarget = ""
+        s0.targetText = ""
+        s0.translationState = .failed
+        store.upsert(s0)
         try await render(CaptionsView(store: store, isListening: true),
             size: NSSize(width: 700, height: 500), name: "chronological-captions-failure",
-            expectedLabels: ["Translation failed", "The release was ready", "I have a question", "for review"],
+            expectedLabels: ["Translation failed", "The release is ready", "I have a question", "for review"],
             absentLabels: ["Translating", "Ready to release"])
     }
 
@@ -215,12 +234,12 @@ final class MainViewRenderingTests: XCTestCase {
         let settings = AISettings(defaults: defaults)
         let coordinator = CaptureCoordinator(speechVocabularySettings: SpeechVocabularySettings(defaults: defaults), defaults: defaults)
         coordinator.history = history
-        let first = try history.createDraft(languagePair: .englishToEnglish)
+        let first = try history.createDraft(translateToChinese: false)
         first.userTitle = "Release Planning"
         var section = Section(id: 0, speaker: .remote)
         section.committedSource = ["Review the release plan."]
         try history.finish(first, sections: [section], endedAt: .now)
-        let second = try history.createDraft(languagePair: .englishToEnglish)
+        let second = try history.createDraft(translateToChinese: false)
         second.userTitle = "Design Review"
         try history.finish(second, sections: [section], endedAt: .now)
         let provider = ControlledRefinementProvider()
@@ -247,7 +266,7 @@ final class MainViewRenderingTests: XCTestCase {
     func testUserNamedHistoryKeepsItsDateInSidebar() async throws {
         let history = try Phase2Fixture.history()
         let defaults = Phase2Fixture.defaults(self)
-        let record = try history.createDraft(languagePair: .englishToEnglish, now: Date(timeIntervalSince1970: 1_000))
+        let record = try history.createDraft(translateToChinese: false, now: Date(timeIntervalSince1970: 1_000))
         record.userTitle = "User named meeting"
         try history.finish(record, sections: [], endedAt: record.startedAt)
         let coordinator = CaptureCoordinator(speechVocabularySettings: SpeechVocabularySettings(defaults: defaults), defaults: defaults)
@@ -260,7 +279,7 @@ final class MainViewRenderingTests: XCTestCase {
 
     func testMixedSavedAndUnsavedInsightShapesKeepBothVersionsReadable() async throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let config = record.definitions[0].configuration
         let input = Phase2Fixture.input(record: record, configuration: config, kind: .manual)
         let focused = InsightSnapshotValue(id: UUID(), input: input, completedAt: .now,
@@ -280,7 +299,7 @@ final class MainViewRenderingTests: XCTestCase {
         let history = try Phase2Fixture.history()
         let defaults = Phase2Fixture.defaults(self)
         let settings = AISettings(defaults: defaults)
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let phrases = ["ApcPrivateToPublic", "AscPublicToPrivate", "AscSharedItemProcessorP1",
                        "CrawlStateEvent", "CreateGrainTask", "CreateMoveToDeadLetterQueueResponse",
                        "DeadLetterItemDynamicCrawler", "DocProcessor", "EventHub", "GraphAPI",
@@ -304,7 +323,7 @@ final class MainViewRenderingTests: XCTestCase {
         let history = try Phase2Fixture.history()
         let defaults = Phase2Fixture.defaults(self)
         let settings = AISettings(defaults: defaults)
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let names = ["release-plan.md", "technical-notes.md", "project-roadmap.md",
                      "security-review.md", "meeting-agenda.md", "deployment-guide.md"]
         try history.attach(names.map { .init(fileName: $0, content: String(repeating: "Private document body. ", count: 100)) }, to: record)
@@ -329,8 +348,7 @@ final class MainViewRenderingTests: XCTestCase {
         let coordinator = CaptureCoordinator(speechVocabularySettings: SpeechVocabularySettings(defaults: defaults),
                                              defaults: defaults)
         coordinator.history = history
-        coordinator.sourceLanguage = .english
-        coordinator.targetLanguage = .english
+        coordinator.translateToChinese = false
         await coordinator.startNewMeeting()
         let record = try XCTUnwrap(coordinator.workspaceRecord)
         record.userTitle = "Release Readiness Review"
@@ -364,7 +382,7 @@ final class MainViewRenderingTests: XCTestCase {
         var section = Section(id: 1, speaker: .remote)
         section.committedSource = ["Launch Friday, subject to security review."]
         section.targetText = "计划周五发布，但需要先完成安全审核。"
-        record.language = MeetingLanguagePair.englishToSimplifiedChinese.rawValue
+        record.language = MeetingRecord.persistedLanguageValue(translateToChinese: true)
         try history.finish(record, sections: [section], endedAt: record.startedAt.addingTimeInterval(65))
         let definition = try XCTUnwrap(record.orderedDefinitions.first)
         let template = Phase2Fixture.snapshot(record: record, configuration: definition.configuration, kind: .manual)
@@ -403,9 +421,7 @@ final class MainViewRenderingTests: XCTestCase {
                                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let coordinator = CaptureCoordinator(speechVocabularySettings: SpeechVocabularySettings(defaults: defaults),
                                              defaults: defaults)
-        // The longest language labels also bypass platform translation during rendering.
-        coordinator.sourceLanguage = .simplifiedChinese
-        coordinator.targetLanguage = .simplifiedChinese
+        coordinator.translateToChinese = false
         let settings = AISettings(defaults: defaults)
         let host = NSHostingView(rootView: MainView(coordinator: coordinator)
             .modelContainer(container)
@@ -421,7 +437,7 @@ final class MainViewRenderingTests: XCTestCase {
         try capture(host, name: "English empty state at minimum window size")
 
         let record = MeetingRecord(startedAt: .now, endedAt: .now.addingTimeInterval(65),
-                                   languagePair: .englishToEnglish, lineCount: 1, status: .ended,
+                                   translateToChinese: false, lineCount: 1, status: .ended,
                                    aiTitle: "Product Delivery Timeline and Release Readiness Review",
                                    refinedAt: .now,
                                    lines: [TranscriptLine(speaker: .mine, sourceText: "Review the release plan.",
@@ -438,11 +454,13 @@ final class MainViewRenderingTests: XCTestCase {
         let defaults = Phase2Fixture.defaults(self)
         let settings = AISettings(defaults: defaults)
         let navigation = Phase2Fixture.settingsNavigation(settings, defaults: defaults)
-        for tab in [SettingsNavigation.Tab.general, .ai, .vocabulary, .insights] {
+        for tab in [SettingsNavigation.Tab.general, .subtitles, .models, .ai, .vocabulary, .insights] {
             navigation.selectedTab = tab
             let labels: [String]
             switch tab {
             case .general: labels = ["General", "App Language", "Follow System", "Done"]
+            case .subtitles: labels = ["Subtitles", "Translate to Chinese", "Speaker Labels", "Done"]
+            case .models: labels = ["Models", "Local Models", "Models Folder", "Done"]
             case .ai: labels = ["Settings", "Services", "Vocabulary", "Test Connection", "Done"]
             case .vocabulary: labels = ["Extract from Markdown", "Choose Markdown", "Add Terms", "Done"]
             case .insights: labels = ["Default Insights", "Add Insight", "Done"]
@@ -457,7 +475,7 @@ final class MainViewRenderingTests: XCTestCase {
         let history = try Phase2Fixture.history()
         let defaults = Phase2Fixture.defaults(self)
         let settings = AISettings(defaults: defaults)
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         try history.attach([.init(fileName: "release-plan.md", content: "XPay requires security review.")], to: record)
         let definition = try XCTUnwrap(record.orderedDefinitions.first)
         let snapshot = Phase2Fixture.snapshot(record: record, configuration: definition.configuration, kind: .manual)
@@ -486,7 +504,7 @@ final class MainViewRenderingTests: XCTestCase {
         let defaults = Phase2Fixture.defaults(self)
         let settings = AISettings(defaults: defaults)
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         record.userTitle = "XPay integration"
         try history.replaceVocabulary(["SameWave"], in: record)
         let directory = FileManager.default.temporaryDirectory.appending(path: "VocabularyFlow-\(UUID())")
@@ -551,7 +569,7 @@ final class MainViewRenderingTests: XCTestCase {
         let defaults = Phase2Fixture.defaults(self)
         let settings = AISettings(defaults: defaults)
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         record.userTitle = "XPay integration"
         let editor = VocabularyEditorStore(scope: .meeting, aiSettings: settings,
             readPhrases: { record.confirmedVocabulary },
@@ -749,7 +767,7 @@ final class MainViewRenderingTests: XCTestCase {
 
     func testMultipartOverviewAndFullSummaryRenderWithoutDisclosure() async throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let definition = try XCTUnwrap(record.definitions.first)
         let input = Phase2Fixture.input(record: record, configuration: definition.configuration, kind: .automatic)
         let value = InsightSnapshotValue(id: UUID(), input: input, completedAt: .now,
@@ -783,7 +801,7 @@ final class MainViewRenderingTests: XCTestCase {
                 absentLabels: ["Full Meeting Summary", "No decisions recorded.", "Details"])
         }
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let unsaved = Phase2Fixture.snapshot(record: record)
         try await render(InsightResultCard(meetingID: record.id, configuration: .summary, snapshots: [],
             state: .unsaved("The result could not be saved."), unsaved: [unsaved], generate: {}, retrySave: { _ in }),
@@ -794,7 +812,7 @@ final class MainViewRenderingTests: XCTestCase {
 
     func testCustomSavedAndUnsavedPointsRemainVisibleWithoutDetails() async throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let configuration = InsightConfiguration(id: UUID(), title: "Launch Risks", prompt: "Identify risks", scope: .cumulative)
         let value = InsightSnapshotValue(id: UUID(), input: Phase2Fixture.input(record: record, configuration: configuration, kind: .manual),
             completedAt: .now, result: InsightResult(conclusion: "Security review is pending.", points: ["Confirm the review owner."]))
@@ -811,8 +829,8 @@ final class MainViewRenderingTests: XCTestCase {
     func testCustomInsightBatchHeaderParallelAndQueuedCardsRender() async throws {
         let defaults = Phase2Fixture.defaults(self)
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
-        try history.beginCapture(record, languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
+        try history.beginCapture(record, translateToChinese: false)
         let definition = InsightDefinition(title: "Launch Risks", prompt: "Identify risks")
         definition.createdAt = record.orderedDefinitions[0].createdAt.addingTimeInterval(1)
         definition.record = record
@@ -845,7 +863,7 @@ final class MainViewRenderingTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let configuration = try XCTUnwrap(record.definitions.first).configuration
         let key = InsightKey(meetingID: record.id, definitionID: configuration.id)
         let point = "Confirm the review owner."

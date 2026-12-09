@@ -9,8 +9,8 @@ final class VocabularyImportControllerTests: XCTestCase {
         let defaults = Phase2Fixture.defaults(self)
         let settings = AISettings(defaults: defaults)
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
-        let other = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
+        let other = try history.createDraft(translateToChinese: false)
         let urls = try files(["XPay", "SwiftData"])
         try history.attach([.init(fileName: "source-1.md", content: "XPay"),
                             .init(fileName: "source-2.md", content: "SwiftData")], to: record)
@@ -59,7 +59,7 @@ final class VocabularyImportControllerTests: XCTestCase {
     func testDeletingMeetingCancelsExtractionAndRejectsLateResult() async throws {
         let defaults = Phase2Fixture.defaults(self)
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let meetingID = record.id
         let coordinator = CaptureCoordinator(speechVocabularySettings: SpeechVocabularySettings(defaults: defaults), defaults: defaults)
         coordinator.history = history
@@ -81,7 +81,7 @@ final class VocabularyImportControllerTests: XCTestCase {
     func testMeetingSaveFailureKeepsSelectionAndDoesNotStopGeneration() async throws {
         let defaults = Phase2Fixture.defaults(self)
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let personal = SpeechVocabularySettings(defaults: defaults)
         personal.save([])
         var failSave = true

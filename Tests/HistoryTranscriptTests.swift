@@ -116,7 +116,7 @@ final class HistoryTranscriptTests: XCTestCase {
     }
 
     private func makeRecord(lines: [TranscriptLine]) -> MeetingRecord {
-        MeetingRecord(startedAt: .now, endedAt: .now, languagePair: .englishToSimplifiedChinese,
+        MeetingRecord(startedAt: .now, endedAt: .now, translateToChinese: true,
                       lineCount: lines.count, status: .ended, lines: lines)
     }
 

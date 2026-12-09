@@ -21,19 +21,20 @@ App identity, persisted IDs, recognition/translation language values, prompt sou
 
 | Area | Technology | Purpose |
 |---|---|---|
-| UI | SwiftUI + Observation | Three-column window reacting to explicit state |
-| macOS integration | AppKit | Lifecycle, save panels, window controls, menu bar |
-| System audio | ScreenCaptureKit `SCStream` | All system output except this process |
-| Microphone | AVFoundation `AVAudioEngine` | The user's voice |
-| Speech recognition | Speech `SpeechAnalyzer` + `DictationTranscriber` / `SpeechTranscriber` | Two local streaming ASR pipelines; English uses an editable local vocabulary model |
-| Translation | Translation `TranslationSession` | Local English/Simplified Chinese translation in both directions; same-language bypass |
-| Persistence | SwiftData | Meetings, transcript lines, titles, insights, refinements |
+| UI | SwiftUI + Observation | Three-column window, native Settings forms, and floating subtitle `NSPanel` |
+| macOS integration | AppKit | Lifecycle, floating `NSPanel` (click-through & all Spaces), save panels, menu bar |
+| System audio | ScreenCaptureKit `SCStream` | All system output except this process (16 kHz mono Float32) |
+| Microphone | AVFoundation `AVAudioEngine` + CoreAudio | System default or user-selected input device with hot switching |
+| Speech recognition & VAD | `SherpaOnnx.xcframework` (Silero VAD + Parakeet-TDT 0.6B v2 int8) | Shared single-instance offline transducer with `VadChunkedASR`, `LocalAgreement-2`, and `modified_beam_search` hotwords via generated `bpe.vocab` |
+| Speaker diarization | `SherpaOnnx.xcframework` (NeMo TitaNet-small) | Online remote speaker clustering (`S1`, `S2`, …) with 1.5 s provisional peek and sliding-window finalization |
+| Live translation | `CTranslate2Bridge.xcframework` (Opus-MT INT8) + bundled `llama-server` (Qwen3.5-2B) | 3-stage draft / Assistant-Prefill incremental commit / final English → Simplified Chinese translation; skipped when translation is off |
+| Persistence | SwiftData | Isolated `SameWave/MeetingHistory.store` with foreign-model preflight guard |
 | Cloud AI | `URLSession` + OpenAI `/chat/completions` | Optional insights, refinement, titles, Markdown vocabulary extraction |
 | Secrets | Security / Keychain | API key storage |
 | Project generation | XcodeGen | Generate Xcode projects from `project.yml` |
-| Tests | XCTest | Domain logic and in-memory SwiftData validation |
+| Tests | XCTest | Pure pipeline logic, SwiftData safety, rendering, localization, and real 5-model smoke validation |
 
-The main target has no third-party dependencies. Apple frameworks provide audio, recognition, translation, storage, and UI.
+Local binary dependencies (`Vendor/SherpaOnnx.xcframework`, `Vendor/CTranslate2Bridge.xcframework`, `Vendor/llama.cpp/`) are built/fetched reproducibly by scripts in `scripts/` and excluded from git. No Rust toolchain is required.
 
 ## 3. Repository structure
 
@@ -64,15 +65,12 @@ flowchart LR
     VG --> VI
     VI --> VE[VocabularyEditorStore\nExplicit vocabulary commits]
     VE --> VS
-    SCK --> ASR1[NativeSpeechEngine actor\nremote]
-    MC --> ASR2[NativeSpeechEngine actor\nmine]
-    ASR1 --> CO[CaptureCoordinator]
-    ASR2 --> CO
-    CO --> CS[CaptionStore\nSection state machine]
-    CS --> CV[CaptionsView]
-    CS --> TB[TranslationBridge\nCoalesced requests per Section]
-    TB --> TP[TranslationPump\nApple Translation]
-    TP --> CS
+    SCK --> PIPE[LocalSpeechPipeline actor\nShared Parakeet + Silero VAD + TitaNet]
+    MC --> PIPE
+    PIPE --> TS[TranslationScheduler actor\nOpus-MT draft + Qwen3.5-2B llama-server]
+    TS --> CS[CaptionStore\nBoard snapshots + acoustic paragraphs]
+    CS --> CV[CaptionsView & FloatingSubtitleView]
+    CO --> PIPE
     CO --> HS[MeetingHistoryStore\nSwiftData]
     HS --> SIDE[History sidebar / details / export]
     CO --> IE[InsightEngine]
@@ -106,25 +104,23 @@ Turning off AI synchronously asks app assembly to cancel the coordinator’s ins
 - Requests speech/microphone permissions at launch and restores the last selected meeting. Interrupted recordings become paused and drafts remain drafts; no valid selection chooses the most recently created meeting, or the empty state when none exist.
 - Shows a blocking error if SwiftData cannot open, without starting a nonpersistent alternative.
 
-### 5.2 Capture and recognition
+### 5.2 Capture and local 5-model engine
 
-- [`SystemAudioCaptureSCK.swift`](../Sources/Capture/SystemAudioCaptureSCK.swift): system audio → mono Float samples.
-- [`MicrophoneCapture.swift`](../Sources/Capture/MicrophoneCapture.swift): default input → mono Float samples; rebuilds the tap when the device changes.
-- [`NativeSpeechEngine.swift`](../Sources/Capture/NativeSpeechEngine.swift): actor-isolated bounded audio stream, sample-rate conversion, SpeechAnalyzer input, awaitable interim/final callbacks.
-- [`SpeechVocabularySettings.swift`](../Sources/Capture/SpeechVocabularySettings.swift): English defaults, normalization, and UserDefaults persistence. `VocabularyEditorStore` owns app-session manual/row drafts and extraction, committing explicit actions independently of AI settings.
-- [`CustomSpeechLanguageModel.swift`](../Sources/Capture/CustomSpeechLanguageModel.swift): builds and caches Apple custom language models by vocabulary fingerprint.
-
-Both capture components share the conceptual interface `onAudio`, `inputSampleRate`, and `start/stop`, allowing the coordinator to connect both streams in the same way.
+- [`SystemAudioCaptureSCK.swift`](../Sources/Capture/SystemAudioCaptureSCK.swift): system audio → mono 16 kHz Float32 samples.
+- [`MicrophoneCapture.swift`](../Sources/Capture/MicrophoneCapture.swift): CoreAudio input device enumeration + `AVAudioEngine` capture with explicit device selection and hot switching.
+- [`SpeechVocabularySettings.swift`](../Sources/Capture/SpeechVocabularySettings.swift): English defaults, normalization, and UserDefaults persistence.
+- [`SherpaOnnxWrappers.swift`](../Sources/Engine/SherpaOnnxWrappers.swift): actor-isolated `SileroVADEngine`, shared `ParakeetRecognizer` (with `ParakeetBPEVocabGenerator` hotwords via `modified_beam_search`), and `TitaNetEmbedder`, each pinned to a QoS-configured `DispatchSerialQueue` executor.
+- [`OpusMTTranslator.swift`](../Sources/Engine/OpusMTTranslator.swift): actor-isolated CTranslate2 INT8 CPU Opus-MT en-zh draft translator.
+- [`LlamaServerManager.swift`](../Sources/Engine/LlamaServerManager.swift) & [`QwenIncrementalTranslator.swift`](../Sources/Engine/QwenIncrementalTranslator.swift): bundled `llama-server` lifecycle management, `--help` flag probing, ChatML + `<think>\n\n</think>\n\n` + Assistant Prefill + glossary injection.
+- [`VadChunkedASR.swift`](../Sources/Engine/VadChunkedASR.swift), [`LocalAgreement.swift`](../Sources/Engine/LocalAgreement.swift), [`SentenceTracker.swift`](../Sources/Engine/SentenceTracker.swift), [`SpeakerDiarizer.swift`](../Sources/Engine/SpeakerDiarizer.swift), [`TranslationScheduler.swift`](../Sources/Engine/TranslationScheduler.swift), [`LocalSpeechPipeline.swift`](../Sources/Engine/LocalSpeechPipeline.swift): pure Swift 6 streaming pipeline.
+- [`ModelManager.swift`](../Sources/Engine/ModelManager.swift) & [`EngineSettings.swift`](../Sources/Engine/EngineSettings.swift): model manifest verification, HF/ModelScope speed probe and resumable failover downloads, and persisted engine/overlay preferences.
 
 ### 5.3 Live domain
 
-- [`CaptureCoordinator.swift`](../Sources/Meeting/CaptureCoordinator.swift): lifecycle, dual-stream assembly, ASR routing, translation and persistence scheduling.
-- [`MeetingModels.swift`](../Sources/Meeting/MeetingModels.swift): speakers, languages, lifecycle, Section content/translation state types.
-- [`CaptionStore.swift`](../Sources/Meeting/CaptionStore.swift): chronological display turns, source fragments, translation progress.
-- [`CaptionParagraph.swift`](../Sources/Meeting/CaptionParagraph.swift): stable paragraph membership and English/Chinese fragment joining, shared by live captions and history.
-- [`SpeechHypothesis.swift`](../Sources/Meeting/SpeechHypothesis.swift): cumulative recognition word alignment and ownership across interruptions.
-- [`TranslationBridge.swift`](../Sources/Meeting/TranslationBridge.swift): latest pending request per Section, in-flight tracking, awaitable idle boundary.
-- [`TranslationPump.swift`](../Sources/Meeting/TranslationPump.swift): long-lived `TranslationSession`, translation execution and results.
+- [`CaptureCoordinator.swift`](../Sources/Meeting/CaptureCoordinator.swift): lifecycle, audio source selection, hot microphone switching, local pipeline orchestration, and persistence scheduling.
+- [`MeetingModels.swift`](../Sources/Meeting/MeetingModels.swift): multi-speaker `Speaker` (`.mine` / `.remote(label:)`), lifecycle, and `Section` state including committed/pending Chinese spans and acoustic offsets.
+- [`CaptionStore.swift`](../Sources/Meeting/CaptionStore.swift): throttled board snapshots, chronological sections, acoustic paragraph layout, and restore.
+- [`CaptionParagraph.swift`](../Sources/Meeting/CaptionParagraph.swift): acoustic silence-gap and speaker-change paragraph grouping shared by live captions, floating subtitles, and history.
 
 ### 5.4 Data and output
 
@@ -153,7 +149,7 @@ Both capture components share the conceptual interface `onAudio`, `inputSampleRa
 - [`MeetingSidebar.swift`](../Sources/App/MeetingSidebar.swift): SwiftData history query, selection, deletion, and per-meeting background AI activity.
 - [`MeetingStage.swift`](../Sources/App/MeetingStage.swift): preparation/live/history stage, header, timer, capture controls; `MeetingPreparationView.swift` edits owned preparation.
 - [`InsightInspector.swift`](../Sources/App/InsightInspector.swift): peer insight cards, live/history generation, independent saved versions, offline reading, and save retry.
-- [`CaptionsView.swift`](../Sources/Meeting/CaptionsView.swift): live paragraph list with independently styled caption spans and retained live heights.
+- [`CaptionsView.swift`](../Sources/Meeting/CaptionsView.swift): live paragraph list with dedicated Chinese and English blocks at natural height (no height reservation) and reader-controlled scroll-follow.
 - [`HistoryDetailView.swift`](../Sources/History/HistoryDetailView.swift): observed saved-line snapshot, one Section index, and original-source paragraph grouping. [`HistoryTranscriptView.swift`](../Sources/History/HistoryTranscriptView.swift) presents a single selectable AppKit text document, measuring its complete extent when text or width changes.
 - [`InsightResultCard.swift`](../Sources/Insights/InsightResultCard.swift): concise results with independent reading state, history, and local save retry. [`MeetingSummaryCards.swift`](../Sources/Insights/MeetingSummaryCards.swift) renders the expanded named sections.
 - [`MeetingPreparationView.swift`](../Sources/Meeting/MeetingPreparationView.swift): four preparation cards and retained-result archive. `MeetingContextView.swift` owns attachment controls; `MeetingVocabularyView.swift` hosts the shared vocabulary editor; `InsightDefinitionEditor.swift` owns definition edits.
@@ -171,17 +167,17 @@ Both capture components share the conceptual interface `onAudio`, `inputSampleRa
 
 ### 5.8 Tests and concurrency
 
-- [`CaptionStoreTests.swift`](../Tests/CaptionStoreTests.swift): segmentation, overlap ownership, restore, translation progress invariants.
-- [`TranslationBridgeTests.swift`](../Tests/TranslationBridgeTests.swift): coalescing, cross-Section ordering, idle drain.
-- [`MeetingHistoryStoreTests.swift`](../Tests/MeetingHistoryStoreTests.swift): in-memory upsert, pruning, and empty-workspace retention. `MeetingWorkspaceTests.swift` also verifies on-disk reopen and artifact ownership.
+- [`CaptionStoreTests.swift`](../Tests/CaptionStoreTests.swift): board snapshot ingestion, non-shrinking display, acoustic paragraph recalculation, restore.
+- [`FiveModelPipelineTests.swift`](../Tests/FiveModelPipelineTests.swift): `LocalAgreement`, `HypothesisStabilizer`, `AudioResampler`, `VadChunkedASR`, `SentenceTracker`, `SpeakerTracker`, `SpeakerDiarizer`, 3-stage `TranslationScheduler`, `ParakeetBPEVocabGenerator`, `QwenIncrementalTranslator`, `ModelManager`, `LlamaServerManager`, and floating subtitle rendering.
+- [`RealFiveModelSmokeTests.swift`](../Tests/RealFiveModelSmokeTests.swift): opt-in real 5-model end-to-end audio smoke test (`SAMEWAVE_RUN_REAL_SMOKE=1`).
+- [`MeetingHistoryStoreTests.swift`](../Tests/MeetingHistoryStoreTests.swift): in-memory upsert, multi-speaker & acoustic timing persistence, foreign-model guard, and empty-workspace retention. `MeetingWorkspaceTests.swift` also verifies on-disk reopen and artifact ownership.
 - [`HistoryPerformanceTests.swift`](../Tests/HistoryPerformanceTests.swift): native opening and Original/Refined latency with complete 500-Section content and layout checks. [`HistoryTranscriptTests.swift`](../Tests/HistoryTranscriptTests.swift) verifies observed changes, selection/copy, and record replacement; `CaptionPresentationTests.swift` covers stable history geometry and live caption positions.
 - [`InsightEngineTests.swift`](../Tests/InsightEngineTests.swift): full input, scheduling, priority, cancellation, versioned persistence, failures, and strict result parsing.
 - [`OpenAICompatibleProviderTests.swift`](../Tests/OpenAICompatibleProviderTests.swift): Structured Outputs request contracts and built-in models.
-- [`TranscriptRefinerTests.swift`](../Tests/TranscriptRefinerTests.swift): line/character batch boundaries. [`MeetingRefinementControllerTests.swift`](../Tests/MeetingRefinementControllerTests.swift) verifies retained progress, concurrent owners, background saves/titles, failure/retry, partial success, deletion, and scoped persistence recovery.
+- [`TranscriptRefinerTests.swift`](../Tests/TranscriptRefinerTests.swift): line/character batch boundaries, English-only vs English→Chinese prompts, multi-speaker prefix stripping. [`MeetingRefinementControllerTests.swift`](../Tests/MeetingRefinementControllerTests.swift) verifies retained progress, concurrent owners, background saves/titles, failure/retry, partial success, deletion, and scoped persistence recovery.
 - [`MeetingTitleGeneratorTests.swift`](../Tests/MeetingTitleGeneratorTests.swift): title requests, context, output bounds.
-- [`MeetingLanguageTests.swift`](../Tests/MeetingLanguageTests.swift): fixed labels, four pairs, same-language bypass.
 - [`SpeechVocabularySettingsTests.swift`](../Tests/SpeechVocabularySettingsTests.swift): defaults, normalization, persistence.
-- Both targets use `SWIFT_STRICT_CONCURRENCY: complete`; platform I/O uses actors or MainActor isolation rather than unsafe Sendable escapes.
+- Both targets use `SWIFT_STRICT_CONCURRENCY: complete`; C/C++ inference handles are wrapped in actors with QoS-configured `DispatchSerialQueue` executors and RAII owner boxes — zero `@unchecked Sendable` or `nonisolated(unsafe)`.
 
 ## 6. UI information architecture
 

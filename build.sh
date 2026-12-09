@@ -11,6 +11,14 @@ SIGN_ID="Apple Development: Jiahao Zhang (NWJTN3DP9L)"
 BUNDLE_ID="com.plus.samewave"
 ENTITLEMENTS="$(pwd)/Sources/Resources/SameWave.entitlements"
 
+echo "▶︎ Ensuring local engine dependencies…"
+./scripts/build_sherpa_xcframework.sh
+./scripts/build_ctranslate2_xcframework.sh
+./scripts/fetch_llama_server.sh
+
+echo "▶︎ Generating Xcode project…"
+xcodegen generate
+
 echo "▶︎ Building…"
 xcodebuild -project SameWave.xcodeproj \
   -scheme SameWave -configuration Debug \
@@ -22,11 +30,37 @@ if [ ! -d "$APP" ]; then
   echo "✗ Build failed — app not found."; exit 1
 fi
 
-echo "▶︎ Re-signing with stable identity: $SIGN_ID"
-codesign --force --deep --options runtime \
+echo "▶︎ Re-signing embedded helpers, dylibs, frameworks, and app with stable identity: $SIGN_ID"
+LLAMA_DIR="$APP/Contents/Helpers/llama"
+if [ -d "$LLAMA_DIR" ]; then
+  for dylib in "$LLAMA_DIR"/*.dylib; do
+    [ -f "$dylib" ] || continue
+    codesign --force --options runtime --sign "$SIGN_ID" "$dylib"
+  done
+  if [ -f "$LLAMA_DIR/llama-server" ]; then
+    codesign --force --options runtime --sign "$SIGN_ID" "$LLAMA_DIR/llama-server"
+  fi
+fi
+
+if [ -d "$APP/Contents/Frameworks" ]; then
+  for fw in "$APP/Contents/Frameworks"/*.framework "$APP/Contents/Frameworks"/*.dylib; do
+    [ -e "$fw" ] || continue
+    codesign --force --options runtime --sign "$SIGN_ID" "$fw"
+  done
+fi
+
+for dylib in "$APP/Contents/MacOS"/*.dylib; do
+  [ -f "$dylib" ] || continue
+  codesign --force --options runtime --sign "$SIGN_ID" "$dylib"
+done
+
+codesign --force --options runtime \
   --entitlements "$ENTITLEMENTS" \
   --identifier "$BUNDLE_ID" \
   --sign "$SIGN_ID" "$APP"
+
+echo "▶︎ Verifying signature…"
+codesign --verify --deep --strict "$APP"
 
 # Verify the designated requirement is now cert-anchored (NOT a bare cdhash).
 echo "▶︎ Designated requirement:"

@@ -18,7 +18,7 @@ final class MeetingRecord {
     var userTitle: String = ""
     var startedAt: Date
     var endedAt: Date
-    /// Persisted raw value of `MeetingLanguagePair`.
+    /// Persisted translation mode ("english" = English to Simplified Chinese, "englishToEnglish" = English only).
     var language: String
     /// Cached count so the list doesn't have to fault every line just to show it.
     var lineCount: Int
@@ -50,8 +50,12 @@ final class MeetingRecord {
     @Relationship(deleteRule: .cascade, inverse: \InsightSnapshot.record)
     var insightSnapshots: [InsightSnapshot] = []
 
+    static func persistedLanguageValue(translateToChinese: Bool) -> String {
+        translateToChinese ? "english" : "englishToEnglish"
+    }
+
     init(id: UUID = UUID(), startedAt: Date, endedAt: Date,
-         languagePair: MeetingLanguagePair,
+         translateToChinese: Bool,
          lineCount: Int, status: MeetingStatus,
          aiTitle: String? = nil,
          refinedAt: Date? = nil, glossaryJSON: String? = nil,
@@ -60,7 +64,7 @@ final class MeetingRecord {
         self.createdAt = startedAt
         self.startedAt = startedAt
         self.endedAt = endedAt
-        self.language = languagePair.rawValue
+        self.language = Self.persistedLanguageValue(translateToChinese: translateToChinese)
         self.lineCount = lineCount
         self.status = status.rawValue
         self.aiTitle = aiTitle
@@ -103,24 +107,18 @@ final class MeetingRecord {
         return "\(displayDate) · \(metaText)"
     }
 
+    /// Whether this meeting translates English speech into Simplified Chinese.
+    var translateToChinese: Bool {
+        language == "english" || language == "en-zh"
+    }
+
     /// Whether this meeting's lines should render/export the source text as a secondary
-    /// echo under the primary line. The target is primary only when source and target
-    /// languages differ. Same-language meetings store the recognized source as the target,
-    /// so repeating it would duplicate the caption.
-    var showsSourceEcho: Bool { languagePair.needsTranslation }
+    /// echo under the primary line.
+    var showsSourceEcho: Bool { translateToChinese }
 
     /// Whether this meeting has an LLM-refined version (source cleaned + translation
     /// redone). Gates the Original/Refined toggle and picks refined text for export.
     var hasRefinement: Bool { refinedAt != nil }
-
-    /// The persisted source/target pair used by recognition, translation, refinement,
-    /// display, and export.
-    var languagePair: MeetingLanguagePair {
-        guard let value = MeetingLanguagePair(rawValue: language) else {
-            preconditionFailure("Invalid persisted meeting language pair: \(language)")
-        }
-        return value
-    }
 
     var meetingStatus: MeetingStatus {
         guard let value = MeetingStatus(rawValue: status) else {
@@ -136,17 +134,22 @@ final class MeetingRecord {
 /// than wipe-and-rewrite every few seconds.
 @Model
 final class TranscriptLine {
-    /// "me" or "remote".
+    /// "me", "remote", or a diarized remote speaker label ("S1", "S2", ...).
     var speaker: String
     var sourceText: String
     var targetText: String
     /// Wall-clock time this line was spoken (the section's start).
     var spokenAt: Date
-    /// Ordering within the meeting (== section id order == chronological).
+    /// Ordering within the meeting (== chronological order).
     var orderIndex: Int
     /// The live Section id this line came from — the upsert key for incremental
     /// autosave.
     var sectionId: Int
+    /// VAD segment identifier so saved history groups paragraphs identically to live captions.
+    var segmentId: Int?
+    /// Stream-clock VAD speech onset/offset seconds from meeting start for acoustic paragraphing.
+    var startOffsetSec: Double?
+    var endOffsetSec: Double?
 
     /// LLM-refined variants, ADDITIVE — the originals (`sourceText`/`targetText`) are
     /// never overwritten, so the user can always switch back and verify what was actually
@@ -160,6 +163,8 @@ final class TranscriptLine {
 
     init(speaker: Speaker, sourceText: String, targetText: String, spokenAt: Date,
          orderIndex: Int, sectionId: Int,
+         segmentId: Int? = nil,
+         startOffsetSec: Double? = nil, endOffsetSec: Double? = nil,
          refinedSource: String? = nil, refinedTarget: String? = nil) {
         self.speaker = speaker.persistedValue
         self.sourceText = sourceText
@@ -167,11 +172,17 @@ final class TranscriptLine {
         self.spokenAt = spokenAt
         self.orderIndex = orderIndex
         self.sectionId = sectionId
+        self.segmentId = segmentId
+        self.startOffsetSec = startOffsetSec
+        self.endOffsetSec = endOffsetSec
         self.refinedSource = refinedSource
         self.refinedTarget = refinedTarget
     }
 
-    var isMine: Bool { speaker == Speaker.mine.persistedValue }
+    var speakerIdentity: Speaker { Speaker(persistedValue: speaker) }
+    var isMine: Bool { speakerIdentity.isMine }
+    var speakerDisplayLabel: String { speakerIdentity.displayLabel }
+    var speakerExportLabel: String { speakerIdentity.exportLabel }
     /// "18:27" — the per-line spoken time.
     var timeText: String { DateFormat.clock.string(from: spokenAt) }
 
@@ -232,9 +243,9 @@ final class MeetingHistoryStore {
 
     var context: ModelContext { container.mainContext }
 
-    func beginCapture(_ record: MeetingRecord, languagePair: MeetingLanguagePair,
+    func beginCapture(_ record: MeetingRecord, translateToChinese: Bool,
                       now: Date = .now) throws {
-        record.language = languagePair.rawValue
+        record.language = MeetingRecord.persistedLanguageValue(translateToChinese: translateToChinese)
         record.startedAt = now
         record.endedAt = now
         record.status = MeetingStatus.recording.rawValue
@@ -267,10 +278,16 @@ final class MeetingHistoryStore {
                 line.targetText = s.targetText
                 line.spokenAt = s.startedAt
                 line.orderIndex = i
+                line.segmentId = s.segmentID
+                line.startOffsetSec = s.startOffsetSec
+                line.endOffsetSec = s.endOffsetSec
             } else {
                 let line = TranscriptLine(speaker: who, sourceText: s.sourceText,
                                           targetText: s.targetText, spokenAt: s.startedAt,
-                                          orderIndex: i, sectionId: s.id)
+                                          orderIndex: i, sectionId: s.id,
+                                          segmentId: s.segmentID,
+                                          startOffsetSec: s.startOffsetSec,
+                                          endOffsetSec: s.endOffsetSec)
                 line.record = record
                 context.insert(line)
             }
@@ -338,7 +355,7 @@ final class MeetingHistoryStore {
             let source = refined.source.trimmed
             if !source.isEmpty {
                 line.refinedSource = source
-                if !record.languagePair.needsTranslation { line.refinedTarget = source }
+                if !record.translateToChinese { line.refinedTarget = source }
             }
             if let target = refined.target?.trimmed, !target.isEmpty { line.refinedTarget = target }
         }

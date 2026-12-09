@@ -18,7 +18,7 @@ final class InsightContextWindowTests: XCTestCase {
     func testInvalidWindowBlocksSingleAndBatchRequestsInsteadOfUsingPreviousValue() async throws {
         let settings = AISettings(defaults: Phase2Fixture.defaults(self), initialAPIKey: "test-key")
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         try history.setStatus(record, .ended)
         let definition = try XCTUnwrap(record.definitions.first)
         let provider = ControlledInsightProvider()
@@ -40,8 +40,8 @@ final class InsightContextWindowTests: XCTestCase {
         let settings = AISettings(defaults: Phase2Fixture.defaults(self))
         settings.contextBudgetText = "32,768"
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .simplifiedChineseToSimplifiedChinese)
-        try history.beginCapture(record, languagePair: .simplifiedChineseToSimplifiedChinese)
+        let record = try history.createDraft(translateToChinese: false)
+        try history.beginCapture(record, translateToChinese: false)
         let definition = try XCTUnwrap(record.definitions.first)
         let provider = ControlledInsightProvider()
         addTeardownBlock { await provider.releaseAll() }

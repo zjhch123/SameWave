@@ -13,13 +13,13 @@ final class MeetingTitleGeneratorTests: XCTestCase {
         let id: UUID
         do {
             let history = try MeetingHistoryStore(configuration: ModelConfiguration(url: url))
-            let record = try history.createDraft(languagePair: .englishToEnglish)
+            let record = try history.createDraft(translateToChinese: false)
             id = record.id
             record.userTitle = "My Release Review"
             try history.save()
-            try history.beginCapture(record, languagePair: .englishToEnglish)
+            try history.beginCapture(record, translateToChinese: false)
             try history.setStatus(record, .paused)
-            try history.beginCapture(record, languagePair: .englishToEnglish)
+            try history.beginCapture(record, translateToChinese: false)
             var section = Section(id: 1, speaker: .remote)
             section.committedSource = ["Review the release risks."]
             try history.finish(record, sections: [section], endedAt: .now)
@@ -43,7 +43,7 @@ final class MeetingTitleGeneratorTests: XCTestCase {
 
     func testBlankTitleGeneratesOnceAndExistingAITitleIsReusedAfterClearingUserTitle() async throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         record.userTitle = " \n "
         record.aiTitle = " \n "
         record.lines = [makeLine(index: 0, text: "Review the release risks.")]
@@ -65,7 +65,7 @@ final class MeetingTitleGeneratorTests: XCTestCase {
 
     func testUserTitleSavedDuringGenerationRejectsLateResult() async throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         record.lines = [makeLine(index: 0, text: "Review the release risks.")]
         let provider = StubProvider(output: #"{"title":"Generated Release Review"}"#, holdsResponse: true)
         addTeardownBlock { await provider.release() }
@@ -82,7 +82,7 @@ final class MeetingTitleGeneratorTests: XCTestCase {
 
     func testCancelledTitleRequestRejectsProviderThatIgnoresCancellation() async throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         record.lines = [makeLine(index: 0, text: "Review the release risks.")]
         let provider = StubProvider(output: #"{"title":"Generated Release Review"}"#, holdsResponse: true)
         addTeardownBlock { await provider.release() }

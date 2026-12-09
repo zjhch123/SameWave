@@ -38,7 +38,7 @@ final class MeetingRefinementController {
             guard let record = try history.record(id: meetingID), record.meetingStatus == .ended else { return }
             let expectedToken = token
             let lines = record.lines
-            let languagePair = record.languagePair
+            let translateToChinese = record.translateToChinese
             let glossary = record.glossaryJSON
             errorMessage = nil
             isRefining = true
@@ -49,7 +49,7 @@ final class MeetingRefinementController {
                 }
                 do {
                     try Task.checkCancellation()
-                    let outcome = try await refiner.refine(lines: lines, languagePair: languagePair,
+                    let outcome = try await refiner.refine(lines: lines, translateToChinese: translateToChinese,
                                                           priorGlossaryJSON: glossary)
                     try Task.checkCancellation()
                     guard token == expectedToken, let owner = try history.record(id: meetingID) else { return }

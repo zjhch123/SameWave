@@ -3,35 +3,36 @@ import XCTest
 
 @MainActor
 final class TranscriptExporterTests: XCTestCase {
-    func testExportsEnglishTemplatesWhilePreservingAllFourLanguagePairs() throws {
-        for source in MeetingLanguage.allCases {
-            for target in MeetingLanguage.allCases {
-                let pair = MeetingLanguagePair(source: source, target: target)
-                let sourceText = source == .english ? "Let's review the plan." : "我们来讨论计划。"
-                let targetText = target == .english ? "Let's review the plan." : "我们来讨论计划。"
-                let store = CaptionStore()
-                store.updateSource(sourceText, speaker: .remote, isFinal: true)
-                let generation = try XCTUnwrap(store.beginTranslation(id: 0))
-                store.applyTranslation(targetText, id: 0, generation: generation)
+    func testExportsEnglishTemplatesForTranslatedAndEnglishOnlyModesWithSpeakerLabels() throws {
+        for translateToChinese in [true, false] {
+            let sourceText = "Let's review the plan."
+            let targetText = translateToChinese ? "我们来讨论计划。" : ""
+            let store = CaptionStore()
+            var sec = Section(id: 0, speaker: .remote(label: "S1"))
+            sec.committedSource = [sourceText]
+            sec.committedTarget = targetText
+            sec.targetText = targetText
+            sec.contentState = .sealed
+            sec.translationState = .done
+            store.upsert(sec)
 
-                let markdown = TranscriptExporter.markdown(store: store, showsSourceEcho: pair.needsTranslation)
+            let markdown = TranscriptExporter.markdown(store: store, showsSourceEcho: translateToChinese)
 
-                XCTAssertTrue(markdown.hasPrefix("# Meeting Transcript\n"))
-                XCTAssertTrue(markdown.contains("Generated locally by SameWave · Sections: 1"))
-                XCTAssertTrue(markdown.contains("**1. Other party:** \(targetText)"))
-                XCTAssertEqual(markdown.components(separatedBy: sourceText).count - 1, 1)
-                XCTAssertEqual(markdown.contains("> \(sourceText)"), pair.needsTranslation)
-            }
+            XCTAssertTrue(markdown.hasPrefix("# Meeting Transcript\n"))
+            XCTAssertTrue(markdown.contains("Generated locally by SameWave · Sections: 1"))
+            let expectedHead = translateToChinese ? targetText : sourceText
+            XCTAssertTrue(markdown.contains("**1. S1:** \(expectedHead)"))
+            XCTAssertEqual(markdown.contains("> \(sourceText)"), translateToChinese)
         }
     }
 
     func testHistoryExportUsesEnglishInsightLabelsAndKeepsRefinedContent() throws {
         let now = Date()
-        let line = TranscriptLine(speaker: .mine, sourceText: "原始内容", targetText: "Original content",
+        let line = TranscriptLine(speaker: .mine, sourceText: "Original speech", targetText: "原始译文",
                                   spokenAt: now, orderIndex: 0, sectionId: 0,
-                                  refinedSource: "整理后的内容", refinedTarget: "Refined content")
+                                  refinedSource: "Cleaned speech", refinedTarget: "修订后的译文")
         let record = MeetingRecord(startedAt: now, endedAt: now.addingTimeInterval(65),
-                                   languagePair: .simplifiedChineseToEnglish, lineCount: 1, status: .ended,
+                                   translateToChinese: true, lineCount: 1, status: .ended,
                                    refinedAt: now, lines: [line])
         let insight = InsightResult(conclusion: "Delivery", points: [], summary: Phase2Fixture.summary)
         let input = InsightInput(meetingID: record.id, configuration: .summary, kind: .summary,
@@ -46,14 +47,14 @@ final class TranscriptExporterTests: XCTestCase {
         XCTAssertTrue(markdown.contains("## AI Insight History"))
         XCTAssertTrue(markdown.contains("Meeting Insights"))
         XCTAssertTrue(markdown.contains("1m 5s · AI-refined"))
-        XCTAssertTrue(markdown.contains("Me:** Refined content"))
-        XCTAssertTrue(markdown.contains("> 整理后的内容"))
+        XCTAssertTrue(markdown.contains("Me:** 修订后的译文"))
+        XCTAssertTrue(markdown.contains("> Cleaned speech"))
         for part in Phase2Fixture.summary.parts {
             XCTAssertTrue(markdown.contains("#### \(part.title)"))
             for item in part.items { XCTAssertTrue(markdown.contains("- \(item)")) }
         }
-        XCTAssertFalse(markdown.contains("原始内容"))
-        XCTAssertEqual(line.sourceText, "原始内容")
+        XCTAssertFalse(markdown.contains("Original speech"))
+        XCTAssertEqual(line.sourceText, "Original speech")
     }
 
     func testExportKeepsEnglishDateAndDuration() throws {
@@ -62,7 +63,7 @@ final class TranscriptExporterTests: XCTestCase {
         let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 7, day: 7,
                                                                     hour: 18, minute: 27)))
         let record = MeetingRecord(startedAt: date, endedAt: date.addingTimeInterval(65),
-                                   languagePair: .englishToEnglish, lineCount: 2, status: .ended)
+                                   translateToChinese: false, lineCount: 2, status: .ended)
 
         XCTAssertTrue(TranscriptExporter.markdown(record: record).contains("Jul 7, 2026 at 18:27"))
         XCTAssertEqual(record.metaText, "2 sections · 1m 5s")

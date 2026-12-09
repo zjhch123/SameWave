@@ -6,7 +6,7 @@ import XCTest
 final class InsightEngineTests: XCTestCase {
     func testFullContextKeepsEarlyCommitmentsLateChangesAndUnmatchedVocabulary() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let text = "Launch Friday. " + String(repeating: "Intervening discussion. ", count: 450)
             + "Launch now requires security review."
         let input = Phase2Fixture.input(record: record, text: text)
@@ -21,7 +21,7 @@ final class InsightEngineTests: XCTestCase {
 
     func testBudgetIncludesSchemaInstructionsVocabularyAndOutputAndRejectsWithoutTruncation() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let input = Phase2Fixture.input(record: record, text: String(repeating: "会议内容", count: 10_000), budget: 32_768)
         XCTAssertThrowsError(try InsightRequest.prepare(input)) {
             XCTAssertTrue($0.localizedDescription.contains("No text was truncated or sent"))
@@ -169,7 +169,7 @@ final class InsightEngineTests: XCTestCase {
 
     func testSaveFailureRetainsResultAndRetryIsLocalAndIdempotent() async throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let provider = ControlledInsightProvider()
         addTeardownBlock { await provider.releaseAll() }
         var failSave = true
@@ -237,8 +237,8 @@ final class InsightEngineTests: XCTestCase {
 
     private func environment() throws -> (MeetingHistoryStore, MeetingRecord, InsightEngine, ControlledInsightProvider) {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
-        try history.beginCapture(record, languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
+        try history.beginCapture(record, translateToChinese: false)
         let provider = ControlledInsightProvider()
         addTeardownBlock { await provider.releaseAll() }
         let engine = InsightEngine(settings: AISettings(defaults: Phase2Fixture.defaults(self)), history: history,

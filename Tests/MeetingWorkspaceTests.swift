@@ -6,7 +6,7 @@ import XCTest
 final class MeetingWorkspaceTests: XCTestCase {
     func testReadingOlderSnapshotDoesNotFollowNewArrivalUntilLatestIsSelected() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let first = try InsightSnapshot(Phase2Fixture.snapshot(record: record, now: Date(timeIntervalSince1970: 100)))
         let second = try InsightSnapshot(Phase2Fixture.snapshot(record: record, now: Date(timeIntervalSince1970: 200)))
         var selection = InsightTimelineSelection(snapshotID: first.id)
@@ -25,7 +25,7 @@ final class MeetingWorkspaceTests: XCTestCase {
         let value: InsightSnapshotValue
         do {
             let history = try MeetingHistoryStore(configuration: ModelConfiguration(url: url))
-            let draft = try history.createDraft(languagePair: .englishToSimplifiedChinese,
+            let draft = try history.createDraft(translateToChinese: true,
                                                  now: Date(timeIntervalSince1970: 100))
             draft.userTitle = "Release Review"
             draft.definitions[0].prompt = "Identify release risks"
@@ -51,10 +51,10 @@ final class MeetingWorkspaceTests: XCTestCase {
         let history = try Phase2Fixture.history()
         let created = Date(timeIntervalSince1970: 100)
         let started = created.addingTimeInterval(3_600)
-        let record = try history.createDraft(languagePair: .englishToEnglish, now: created)
+        let record = try history.createDraft(translateToChinese: false, now: created)
         record.userTitle = "Prepared title"
         try history.attach([.init(fileName: "notes.md", content: "Preparation")], to: record)
-        try history.beginCapture(record, languagePair: .englishToEnglish, now: started)
+        try history.beginCapture(record, translateToChinese: false, now: started)
         try history.setStatus(record, .draft)
         let defaults = Phase2Fixture.defaults(self)
         defaults.set(record.id.uuidString, forKey: "selectedMeetingID")
@@ -73,8 +73,8 @@ final class MeetingWorkspaceTests: XCTestCase {
 
     func testMeetingVocabularyIsolationPrecedenceAndTermRetentionAfterAttachmentRemoval() throws {
         let history = try Phase2Fixture.history()
-        let a = try history.createDraft(languagePair: .englishToEnglish)
-        let b = try history.createDraft(languagePair: .englishToEnglish)
+        let a = try history.createDraft(translateToChinese: false)
+        let b = try history.createDraft(translateToChinese: false)
         let defaults = Phase2Fixture.defaults(self)
         let global = SpeechVocabularySettings(defaults: defaults)
         global.save(["xpay", "Personal"])
@@ -91,7 +91,7 @@ final class MeetingWorkspaceTests: XCTestCase {
 
     func testDuplicateAttachmentsAreSkippedAndOversizeImportIsAtomic() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let source = VocabularySourceDocument(fileName: "notes.md", content: "Original")
         try history.attach([source], to: record)
         try history.attach([source], to: record)
@@ -106,7 +106,7 @@ final class MeetingWorkspaceTests: XCTestCase {
 
     func testRepeatedNewAttachmentCountsOnceNearMeetingLimit() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         let content = String(repeating: "a", count: VocabularyDocumentLoader.maximumFileBytes)
         try history.attach((1...9).map { .init(fileName: "existing-\($0).md", content: content) }, to: record)
         let added = VocabularySourceDocument(fileName: "new.md", content: content)
@@ -119,7 +119,7 @@ final class MeetingWorkspaceTests: XCTestCase {
 
     func testDeletingDefinitionRetainsHistoryAndMeetingDeletionCascades() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         try history.attach([.init(fileName: "notes.md", content: "XPay")], to: record)
         try history.replaceVocabulary(["XPay"], in: record)
         let definition = record.definitions[0]
@@ -136,7 +136,7 @@ final class MeetingWorkspaceTests: XCTestCase {
 
     func testUserTitleAlwaysTakesPrecedenceOverAITitle() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         record.userTitle = "My chosen title"
         record.aiTitle = "Generated title"
         try history.save()

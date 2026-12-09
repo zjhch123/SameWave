@@ -1,17 +1,16 @@
 # SameWave
 
-A native macOS app for live meeting captions, English–Chinese translation, and meeting notes. Speech recognition and translation run locally; no API key is needed for captions.
+A native macOS app for live English meeting captions, English-to-Simplified-Chinese simultaneous translation, multi-speaker identification, floating subtitles, and meeting notes. All five speech, diarization, and translation models run locally on Apple Silicon; no API key is needed for captions or translation.
 
-The interface supports English and Simplified Chinese. Open **SameWave → Settings… → General → App Language** to choose **Follow System** (the default), **English**, or **Chinese**. Your choice is saved automatically; quit and reopen SameWave to apply it. New AI Insights, including automatic updates and meeting summaries, use the active app language. Regenerate an insight after switching languages to create a version in the new language; saved versions retain their original text. Meeting languages and English Markdown export templates remain unchanged.
+The interface supports English and Simplified Chinese. Open **SameWave → Settings… → General → App Language** to choose **Follow System** (the default), **English**, or **Chinese**. Your choice is saved automatically; quit and reopen SameWave to apply it. New AI Insights, including automatic updates and meeting summaries, use the active app language. Regenerate an insight after switching languages to create a version in the new language; saved versions retain their original text. English Markdown export templates and prompt source text remain in English.
 
 ![SameWave with a bilingual conversation and AI insights from a saved meeting](doc/images/samewave-overview.png)
 
-- **Follow the conversation.** Caption system audio and your microphone in speaking order, including overlapping speech.
-- **Translate as you go.** See live draft translations before a sentence finishes. Confirm sentence boundaries separately, combine rapid recognition updates, and translate each unit's own text. Sentences and clauses appear together in readable speaker paragraphs, in both live captions and history. Reading earlier captions pauses automatic scrolling. Choose English or Simplified Chinese as source and target, or use the same language for transcription only.
-- **Keep your notes.** Prepare meetings, add vocabulary, pause and resume, and revisit automatically saved transcripts. Export to Markdown when you're done.
-- **Add AI when useful.** Generate custom insights, meeting summaries, and refined transcripts with an optional AI service.
-
-Designed for one-on-one meetings: system audio is the other side, and the microphone is you. Capture includes all system output except SameWave; multiple remote speakers are not separated.
+- **Pure Swift 6 local 5-model pipeline.** Silero VAD, Parakeet-TDT 0.6B v2 int8 (via `SherpaOnnx.xcframework` with `modified_beam_search` vocabulary hotwords), TitaNet-small remote speaker diarization (`S1`, `S2`, …), Opus-MT CPU INT8 instant drafts (via `CTranslate2Bridge.xcframework`), and Qwen3.5-2B Metal GPU incremental/final translation via bundled `llama-server` with Assistant Prefill and glossary injection.
+- **Dual-channel clarity.** Choose **System Audio**, **Microphone**, or **System + Microphone** with hot microphone switching. When both are active, both channels share one loaded Parakeet recognizer: your microphone is deterministically labeled **You**, while system audio runs through TitaNet to distinguish remote speakers (**S1**, **S2**, …).
+- **Non-shrinking simultaneous translation & acoustic paragraphs.** Toggle **Translate to Chinese** (`ON` = English → Simplified Chinese, `OFF` = English-only subtitles with no Opus-MT or `llama-server` loaded). Opus-MT shows fast drafts until Qwen confirms stable Chinese characters; confirmed text never shrinks or rewrites. Sentences group into paragraphs by true VAD silence pauses and speaker changes across the main stage, floating subtitle window, and saved history.
+- **Native floating subtitle window.** Toggle a translucent always-on-top `NSPanel` (`⌘⇧F`) supporting Stacked and Side-by-Side layouts, show/hide English, adjustable Chinese/English font sizes and opacity, scrollable history, show-on-all-Spaces, and click-through lock (`⌘⇧L` or menu bar to unlock).
+- **Keep your notes & optional AI.** Prepare meetings, add personal/meeting vocabulary, pause and resume, revisit automatically saved SwiftData transcripts, export to Markdown, and optionally generate custom insights, summaries, and refined transcripts.
 
 <details>
 <summary>See meeting preparation and review</summary>
@@ -26,37 +25,37 @@ Screenshots from the Frontend Engineer Interview demo.
 
 ## Build and run
 
-Requires **macOS 26+**, **Xcode 26+**, and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+Requires **macOS 26+** on Apple Silicon (`arm64`), **Xcode 26+**, **CMake**, and [XcodeGen](https://github.com/yonaskolb/XcodeGen). No Rust toolchain is required.
 
 Set `SIGN_ID` in [`build.sh`](build.sh) to an Apple Development certificate available on your Mac, then run from the repository root:
 
 ```sh
-xcodegen generate
 ./build.sh
 ```
 
-This replaces `~/Desktop/SameWave.app` and launches it. For unsigned builds, tests, and signing details, see the [development guide](doc/06-development-and-validation.md).
+`build.sh` prepares `Vendor/SherpaOnnx.xcframework`, `Vendor/CTranslate2Bridge.xcframework`, and `Vendor/llama.cpp/` (via the scripts in `scripts/`), runs `xcodegen generate`, builds SameWave, signs every embedded dylib/helper and the `.app` bundle, verifies `codesign --verify --deep --strict`, replaces `~/Desktop/SameWave.app`, and launches it. For unsigned builds, tests, and signing details, see the [development guide](doc/06-development-and-validation.md).
 
-On first use, grant speech recognition, microphone, and screen recording permissions when prompted. Speech and translation may need to download language resources.
+On first use, grant **Microphone** and **Screen & System Audio Recording** permissions when prompted (macOS Speech Recognition permission is no longer required), and download the local models (~2.2 GB, auto-selecting the faster of Hugging Face and ModelScope with resumable downloads and automatic failover) in **Settings → Models**.
 
 ## Your first meeting
 
-1. Click **New Meeting**. Optionally add a title, Markdown documents, or vocabulary.
-2. Choose source and target languages, enable the microphone if needed, and click **Start**.
-3. Pause and resume as needed. Click **End** to review or export your transcript.
+1. Open **Settings → Models** and download the required local models (or skip Opus-MT/Qwen if running English-only).
+2. Click **New Meeting**. Optionally add a title, Markdown documents, or vocabulary (boosted in Parakeet ASR hotwords and injected into Qwen's live translation glossary).
+3. Toggle **Translate to Chinese** if desired, pick your audio source (**System Audio**, **Microphone**, or **System + Microphone**), and click **Start**.
+4. Toggle the floating subtitle window (`⌘⇧F`) anytime, pause/resume as needed, and click **End** to review or export your transcript.
 
-For AI features, turn on **Settings → General → Enable AI Services**, then configure your provider, API key, and model context window in **Settings → AI Services**. Preferences save automatically as you edit. Turning AI off stops AI tasks and makes all AI Services controls unavailable while keeping your configuration. Invalid input is shown inline and blocks new generation until corrected. **Done** closes Settings; connection preferences have no separate save or draft state. **Test Connection** checks the current configuration. See the [AI guide](doc/04-ai-insights-and-refinement.md) for provider requirements and insight controls.
+For optional cloud/self-hosted AI features, turn on **Settings → General → Enable AI Services**, then configure your provider, API key, and model context window in **Settings → AI Services**. Preferences save automatically as you edit. Turning AI off stops AI tasks and keeps your configuration. See the [AI guide](doc/04-ai-insights-and-refinement.md) for provider requirements and insight controls.
 
-To reuse insights across meetings, open **Settings → Insights**, click **Add Insight**, enter a title and instructions, choose the focus and automatic-generation preference, then **Save**. Edit or remove defaults there as needed. Each new meeting gets independent copies; existing meetings keep their own definitions. Removing every default leaves new meetings without custom insights. The initial default is an editable Meeting Overview with automatic generation off.
+To reuse insights across meetings, open **Settings → Insights**, click **Add Insight**, enter a title and instructions, choose the focus and automatic-generation preference, then **Save**. Each new meeting receives independent copies.
 
 ## Privacy
 
-Audio is neither saved nor uploaded. Speech recognition, translation, attached documents, and meeting history are handled locally.
+Audio is neither saved nor uploaded. Speech recognition, speaker diarization, live translation, attached documents, and meeting history all run locally on your Mac.
 
 Optional AI features send text to your configured service: transcript content, prompts, and applicable vocabulary. Vocabulary extraction sends Markdown content; attaching a document alone makes no AI request. See the [AI guide](doc/04-ai-insights-and-refinement.md) for details on what each feature sends.
 
 ## Explore further
 
-- [Documentation index](doc/README.md) — architecture, caption behavior, history, and AI.
-- [Development guide](doc/06-development-and-validation.md) — build, test, permissions, and validation.
+- [Documentation index](doc/README.md) — architecture, 5-model pipeline, history, and AI.
+- [Development guide](doc/06-development-and-validation.md) — dependency scripts, build, tests, permissions, and validation.
 - [Contributing instructions](AGENTS.md) — project conventions and required checks.

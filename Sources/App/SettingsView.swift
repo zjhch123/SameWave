@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 @Observable
 final class SettingsNavigation {
-    enum Tab: Hashable { case general, ai, vocabulary, insights }
+    enum Tab: Hashable { case general, subtitles, models, ai, vocabulary, insights }
     var selectedTab: Tab = .general
     var presentedHost: UUID? {
         didSet {
@@ -17,6 +17,9 @@ final class SettingsNavigation {
     let aiController: AISettingsController
     let vocabularyEditor: VocabularyEditorStore
     let languageSettings: AppLanguageSettings
+    let engineSettings: EngineSettings
+    let modelManager: ModelManager
+    let coordinator: CaptureCoordinator?
     private struct Host {
         let id: UUID
         weak var window: NSWindow?
@@ -24,13 +27,23 @@ final class SettingsNavigation {
     private var hosts: [Host] = []
     private var pendingPresentation = false
 
-    init(aiSettings: AISettings, defaultInsights: DefaultInsightSettings, vocabularyEditor: VocabularyEditorStore,
-         languageSettings: AppLanguageSettings = AppLanguageSettings()) {
+    init(
+        aiSettings: AISettings,
+        defaultInsights: DefaultInsightSettings,
+        vocabularyEditor: VocabularyEditorStore,
+        languageSettings: AppLanguageSettings = AppLanguageSettings(),
+        engineSettings: EngineSettings = EngineSettings(),
+        modelManager: ModelManager? = nil,
+        coordinator: CaptureCoordinator? = nil
+    ) {
         self.aiSettings = aiSettings
         self.defaultInsights = defaultInsights
         aiController = AISettingsController(settings: aiSettings)
         self.vocabularyEditor = vocabularyEditor
         self.languageSettings = languageSettings
+        self.engineSettings = engineSettings
+        self.modelManager = modelManager ?? ModelManager(settings: engineSettings)
+        self.coordinator = coordinator
     }
 
     // SwiftUI can retain a dismissed sheet without firing onDisappear. Route by
@@ -58,6 +71,11 @@ final class SettingsNavigation {
 
     func openAISettings() {
         selectedTab = aiSettings.isEnabled ? .ai : .general
+        openSettings()
+    }
+
+    func openModelsSettings() {
+        selectedTab = .models
         openSettings()
     }
 }
@@ -125,6 +143,8 @@ struct SettingsView: View {
             }.padding(16)
             Picker("Settings", selection: $navigation.selectedTab) {
                 Text("General").tag(SettingsNavigation.Tab.general)
+                Text("Subtitles").tag(SettingsNavigation.Tab.subtitles)
+                Text("Models").tag(SettingsNavigation.Tab.models)
                 Text("AI Services").tag(SettingsNavigation.Tab.ai)
                 Text("Vocabulary").tag(SettingsNavigation.Tab.vocabulary)
                 Text("Insights").tag(SettingsNavigation.Tab.insights)
@@ -135,7 +155,50 @@ struct SettingsView: View {
             // Keep service checks, vocabulary edits, and scroll positions mounted across tabs.
             ZStack {
                 if navigation.selectedTab == .general {
-                    GeneralSettingsView(settings: navigation.languageSettings, aiController: navigation.aiController)
+                    GeneralSettingsView(
+                        settings: navigation.languageSettings,
+                        aiController: navigation.aiController,
+                        engineSettings: navigation.engineSettings,
+                        isSessionLocked: navigation.coordinator?.isRunning == true,
+                        onSelectAudioSource: { mode in
+                            if let coordinator = navigation.coordinator {
+                                coordinator.audioSource = mode
+                            } else {
+                                navigation.engineSettings.audioSource = mode
+                                navigation.modelManager.refreshStatus()
+                            }
+                        },
+                        onSelectMicrophoneDevice: { uid in
+                            if let coordinator = navigation.coordinator {
+                                coordinator.selectMicrophoneDevice(uid: uid)
+                            } else {
+                                navigation.engineSettings.microphoneDeviceUID = uid
+                            }
+                        }
+                    )
+                }
+                if navigation.selectedTab == .subtitles {
+                    SubtitleSettingsView(
+                        settings: navigation.engineSettings,
+                        isSessionLocked: navigation.coordinator?.isRunning == true,
+                        onToggleTranslateToChinese: { enabled in
+                            if let coordinator = navigation.coordinator {
+                                coordinator.translateToChinese = enabled
+                            } else {
+                                navigation.engineSettings.translateToChinese = enabled
+                                navigation.modelManager.refreshStatus()
+                            }
+                        },
+                        onParagraphSettingsChanged: { navigation.coordinator?.syncParagraphConfig() },
+                        onModelRequirementChanged: { navigation.modelManager.refreshStatus() }
+                    )
+                }
+                if navigation.selectedTab == .models {
+                    ModelsSettingsView(
+                        settings: navigation.engineSettings,
+                        modelManager: navigation.modelManager,
+                        llamaServerStatus: navigation.coordinator?.llamaServerStatus ?? .stopped
+                    )
                 }
                 if navigation.selectedTab == .insights {
                     DefaultInsightsSettingsView(settings: navigation.defaultInsights)
@@ -168,6 +231,7 @@ struct SettingsView: View {
 
 struct SettingsCommands: Commands {
     let navigation: SettingsNavigation
+    let floatingSubtitles: FloatingSubtitlePanelController
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
@@ -176,6 +240,18 @@ struct SettingsCommands: Commands {
                 openWindow(id: "control")
                 navigation.openSettings()
             }.keyboardShortcut(",", modifiers: .command)
+        }
+        CommandMenu("Subtitles") {
+            Button(floatingSubtitles.isVisible ? "Hide Floating Subtitles" : "Show Floating Subtitles") {
+                floatingSubtitles.toggle()
+            }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+
+            Button(floatingSubtitles.settings.overlayClickThrough ? "Unlock Floating Subtitles" : "Lock Floating Subtitles (Click-Through)") {
+                floatingSubtitles.toggleClickThrough()
+            }
+            .keyboardShortcut("l", modifiers: [.command, .shift])
+            .disabled(!floatingSubtitles.isVisible)
         }
     }
 }

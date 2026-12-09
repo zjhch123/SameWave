@@ -17,9 +17,9 @@ final class HistoryPerformanceTests: XCTestCase {
                            refinedSource: "Refined section \(index). " + String(repeating: source, count: 1 + index % 3),
                            refinedTarget: String(repeating: target, count: 1 + index % 9))
         }
-        let record = MeetingRecord(startedAt: .now, endedAt: .now, languagePair: .englishToSimplifiedChinese,
+        let record = MeetingRecord(startedAt: .now, endedAt: .now, translateToChinese: true,
                                    lineCount: lines.count, status: .ended, lines: lines)
-        let empty = MeetingRecord(startedAt: .now, endedAt: .now, languagePair: .englishToSimplifiedChinese,
+        let empty = MeetingRecord(startedAt: .now, endedAt: .now, translateToChinese: true,
                                   lineCount: 0, status: .ended)
         let host = NSHostingView(rootView: HistoryDetailView(record: empty).id(empty.id))
         host.sizingOptions = []

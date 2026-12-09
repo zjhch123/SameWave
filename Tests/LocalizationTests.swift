@@ -23,10 +23,9 @@ final class LocalizationTests: XCTestCase {
     func testAutomaticManualBatchAndSummaryKeepAppLanguageAndExistingVersions() async throws {
         let defaults = Phase2Fixture.defaults(self)
         let history = try Phase2Fixture.history()
-        // The meeting language deliberately differs from the app language.
-        let pair: MeetingLanguagePair = isChinese ? .englishToEnglish : .simplifiedChineseToSimplifiedChinese
-        let record = try history.createDraft(languagePair: pair)
-        try history.beginCapture(record, languagePair: pair)
+        let translateToChinese = isChinese
+        let record = try history.createDraft(translateToChinese: translateToChinese)
+        try history.beginCapture(record, translateToChinese: translateToChinese)
         let definition = try XCTUnwrap(record.definitions.first)
         definition.automaticallyUpdates = true
         let earlier = Phase2Fixture.snapshot(record: record, configuration: definition.configuration, kind: .manual)
@@ -35,8 +34,8 @@ final class LocalizationTests: XCTestCase {
         addTeardownBlock { await provider.releaseAll() }
         let engine = InsightEngine(settings: AISettings(defaults: defaults), history: history, providerFactory: { provider })
         let now = Date(timeIntervalSince1970: 1_000)
-        let text = isChinese ? "XPay launch requires security review. " : "XPay 发布前需要完成安全审核。"
-        var section = Section(id: 1, speaker: .remote)
+        let text = "XPay launch requires security review. "
+        var section = Section(id: 1, speaker: .remote(label: "S1"))
         section.committedSource = [String(repeating: text, count: 10)]
         let sources = InsightSource.capture([section], includingProvisional: false)
         let conclusion = isChinese ? "XPay 发布前需要完成安全审核。" : "XPay launch requires security review."
@@ -77,7 +76,7 @@ final class LocalizationTests: XCTestCase {
             if let parts = value.result.summary { XCTAssertEqual(parts, summary) }
             else { XCTAssertEqual(value.result.points, [point]) }
         }
-        XCTAssertEqual(record.languagePair, pair)
+        XCTAssertEqual(record.translateToChinese, translateToChinese)
         let markdown = TranscriptExporter.markdown(record: record)
         XCTAssertTrue(markdown.contains(earlier.result.conclusion))
         XCTAssertTrue(markdown.contains(conclusion))
@@ -86,22 +85,22 @@ final class LocalizationTests: XCTestCase {
     }
 
     func testCompiledCatalogsAndUnsupportedLanguageSelection() throws {
-        for (language, newMeeting, speechPermission) in [
-            ("en", "New Meeting", "SameWave uses on-device speech recognition"),
-            ("zh-Hans", "新建会议", "SameWave 使用设备端语音识别")
+        for (language, newMeeting, audioPermission) in [
+            ("en", "New Meeting", "SameWave taps the audio"),
+            ("zh-Hans", "新建会议", "SameWave 采集会议应用的音频")
         ] {
             let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
             let bundle = try XCTUnwrap(Bundle(path: path))
             XCTAssertEqual(bundle.localizedString(forKey: "New Meeting", value: nil, table: nil), newMeeting)
-            let permission = bundle.localizedString(forKey: "NSSpeechRecognitionUsageDescription", value: nil, table: "InfoPlist")
-            XCTAssertTrue(permission.contains(speechPermission))
+            let permission = bundle.localizedString(forKey: "NSAudioCaptureUsageDescription", value: nil, table: "InfoPlist")
+            XCTAssertTrue(permission.contains(audioPermission))
         }
         XCTAssertEqual(Bundle.preferredLocalizations(from: ["en", "zh-Hans"], forPreferences: ["fr"]).first, "en")
     }
 
     func testHistoryCountsUseTheSelectedLanguageAndEnglishSingular() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         record.endedAt = record.startedAt.addingTimeInterval(65)
         for count in [0, 1, 2] {
             record.lineCount = count
@@ -131,14 +130,14 @@ final class LocalizationTests: XCTestCase {
     func testErrorsTranslateTheirWrapperAndPreserveDiagnosticDetails() {
         XCTAssertEqual(LLMError.network("raw diagnostic").localizedDescription,
                        isChinese ? "网络请求失败：raw diagnostic" : "Network request failed: raw diagnostic")
-        XCTAssertEqual(MeetingLanguage.simplifiedChinese.localizedLabel, isChinese ? "简体中文" : "Simplified Chinese")
-        XCTAssertEqual(MeetingLanguage.simplifiedChinese.label, "Simplified Chinese")
-        XCTAssertEqual(MeetingLanguage.english.localeID, "en-US")
+        XCTAssertEqual(Speaker.mine.displayLabel, isChinese ? "你" : "You")
+        XCTAssertEqual(Speaker.remote.displayLabel, isChinese ? "对方" : "Speaker")
+        XCTAssertEqual(Speaker.remote(label: "S2").displayLabel, "S2")
     }
 
     func testMeetingContentAndExportStayIndependentOfInterfaceLanguage() throws {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
         record.userTitle = "New Meeting"
         var section = Section(id: 0, speaker: .mine)
         section.committedSource = ["Settings"]

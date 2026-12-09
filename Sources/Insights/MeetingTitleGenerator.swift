@@ -39,7 +39,7 @@ enum MeetingTitleGenerator {
     static func input(lines: [TranscriptLine], limit: Int) -> String {
         let transcript = lines.sorted { $0.orderIndex < $1.orderIndex }.compactMap { line -> String? in
             let text = line.sourceText.trimmed
-            return text.isEmpty ? nil : "\(line.isMine ? "Me" : "Other party"): \(text)"
+            return text.isEmpty ? nil : "\(line.speakerExportLabel): \(text)"
         }.joined(separator: "\n")
         return recentContext(from: transcript, limit: limit)
     }

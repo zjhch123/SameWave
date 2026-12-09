@@ -106,9 +106,9 @@ extension MeetingRecord {
 }
 
 extension MeetingHistoryStore {
-    func createDraft(languagePair: MeetingLanguagePair, insightTemplates: [InsightTemplate],
+    func createDraft(translateToChinese: Bool, insightTemplates: [InsightTemplate],
                      now: Date = .now) throws -> MeetingRecord {
-        let record = MeetingRecord(startedAt: now, endedAt: now, languagePair: languagePair,
+        let record = MeetingRecord(startedAt: now, endedAt: now, translateToChinese: translateToChinese,
                                    lineCount: 0, status: .draft)
         record.createdAt = now
         context.insert(record)

@@ -39,13 +39,37 @@ targets:
         CFBundleIconName: AppIcon
         NSAudioCaptureUsageDescription: "SameWave taps the audio of your meeting app to transcribe and translate it on-device."
         NSMicrophoneUsageDescription: "Used only if you choose to caption your own microphone."
-        NSSpeechRecognitionUsageDescription: "SameWave uses on-device speech recognition to transcribe meeting audio."
         # App Transport Security: allow cleartext HTTP ONLY to local/loopback hosts
         # (127.0.0.1, localhost, *.local, private IPs) so a user can point the insight
         # provider at a self-hosted OpenAI-compatible server. External domains still
         # require HTTPS — this is the minimal exception, not a blanket NSAllowsArbitraryLoads.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+    dependencies:
+      - framework: Vendor/SherpaOnnx.xcframework
+        embed: false
+      - framework: Vendor/CTranslate2Bridge.xcframework
+        embed: false
+      - sdk: Accelerate.framework
+      - sdk: CoreAudio.framework
+      - sdk: AudioToolbox.framework
+    postBuildScripts:
+      - name: Embed llama-server Helpers
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          SRC="${SRCROOT}/Vendor/llama.cpp"
+          DEST="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Helpers/llama"
+          RES_DEST="${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
+          if [ ! -x "${SRC}/llama-server" ]; then
+            echo "error: Vendor/llama.cpp/llama-server missing. Run scripts/fetch_llama_server.sh first." >&2
+            exit 1
+          fi
+          rm -rf "${DEST}"
+          mkdir -p "${DEST}" "${RES_DEST}"
+          cp -L "${SRC}"/llama-server "${SRC}"/*.dylib "${DEST}/"
+          cp -L "${SRC}/LICENSE" "${RES_DEST}/llama-cpp-LICENSE.txt"
+          chmod 755 "${DEST}/llama-server"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.plus.samewave
@@ -63,6 +87,13 @@ targets:
         ENABLE_APP_SANDBOX: NO
         SWIFT_STRICT_CONCURRENCY: complete
         SWIFT_EMIT_LOC_STRINGS: YES
+        SWIFT_INCLUDE_PATHS:
+          - "$(inherited)"
+          - "$(BUILT_PRODUCTS_DIR)/include/SherpaOnnx"
+          - "$(BUILT_PRODUCTS_DIR)/include/CTranslate2Bridge"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lc++"
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.productivity"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 

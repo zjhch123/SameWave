@@ -50,6 +50,7 @@ final class SpeechVocabularySettings {
 
     private(set) var phrases: [String]
     private let defaults: UserDefaults
+    @ObservationIgnored var onChange: (([String]) -> Void)?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -64,6 +65,7 @@ final class SpeechVocabularySettings {
         let normalized = Self.normalized(phrases)
         self.phrases = normalized
         defaults.set(normalized, forKey: Keys.phrases)
+        onChange?(normalized)
     }
 
     nonisolated static func phrases(from text: String) -> [String] {

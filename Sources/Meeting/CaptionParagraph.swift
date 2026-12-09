@@ -1,4 +1,65 @@
 import Foundation
+import SwiftUI
+
+/// Pure helper shared by `CaptionsView` and `FloatingSubtitleView` for continuous paragraph spans.
+/// Concatenates character-level Chinese `stable + unstable` directly within a sentence (never
+/// inserting a space inside a split English word/acronym/number), while inserting inter-sentence
+/// separators only at sentence boundaries.
+enum SubtitleParagraphText {
+    static func appendEnglish(
+        section: Section,
+        committedColor: Color,
+        tentativeColor: Color,
+        into result: inout AttributedString,
+        previous: inout String
+    ) {
+        let committed = TranscriptText.singleLine(section.committedSourceText)
+        let tentative = TranscriptText.singleLine(section.interimSource)
+        if !committed.isEmpty {
+            var span = AttributedString(TranscriptText.separator(between: previous, and: committed) + committed)
+            span.foregroundColor = committedColor
+            result.append(span)
+            previous = committed
+        }
+        if !tentative.isEmpty {
+            var span = AttributedString(TranscriptText.separator(between: previous, and: tentative) + tentative)
+            span.foregroundColor = tentativeColor
+            result.append(span)
+            previous = tentative
+        }
+    }
+
+    static func appendChinese(
+        section: Section,
+        stableColor: Color,
+        unstableColor: Color,
+        into result: inout AttributedString,
+        previous: inout String
+    ) {
+        let rawStable = section.committedTarget.isEmpty && section.pendingTarget.isEmpty
+            ? TranscriptText.singleLine(section.targetText)
+            : TranscriptText.stripNewlines(section.committedTarget)
+        let rawUnstable = TranscriptText.stripNewlines(section.pendingTarget)
+        let stable = rawStable.trimmed.isEmpty ? "" : rawStable
+        let unstable = rawUnstable.trimmed.isEmpty ? "" : rawUnstable
+        guard !stable.isEmpty || !unstable.isEmpty else { return }
+
+        let firstPart = !stable.isEmpty ? stable : unstable
+        let interSentenceSeparator = TranscriptText.separator(between: previous, and: firstPart)
+        if !stable.isEmpty {
+            var span = AttributedString(interSentenceSeparator + stable)
+            span.foregroundColor = stableColor
+            result.append(span)
+        }
+        if !unstable.isEmpty {
+            let prefix = stable.isEmpty ? interSentenceSeparator : ""
+            var span = AttributedString(prefix + unstable)
+            span.foregroundColor = unstableColor
+            result.append(span)
+        }
+        previous = stable + unstable
+    }
+}
 
 enum TranscriptText {
     static func containsChinese(_ text: String) -> Bool {
@@ -20,39 +81,109 @@ enum TranscriptText {
             result + separator(between: result, and: fragment) + fragment
         }
     }
+
+    /// Collapse any embedded line breaks into a single trimmed caption line.
+    static func singleLine(_ text: String) -> String {
+        if !text.contains(where: \.isNewline) {
+            return text.trimmed
+        }
+        return join(text.split(whereSeparator: \.isNewline).map(String.init))
+    }
+
+    /// Remove embedded line breaks while preserving non-newline boundary spaces
+    /// needed between adjacent `stable` and `unstable` incremental spans.
+    static func stripNewlines(_ text: String) -> String {
+        if !text.contains(where: \.isNewline) {
+            return text
+        }
+        return text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline)
+            .map(String.init)
+            .reduce("") { result, fragment in
+                result + separator(between: result, and: fragment) + fragment
+            }
+    }
 }
 
 struct CaptionParagraph: Identifiable, Equatable, Sendable {
     let id: Int
+    var speaker: Speaker
     var sectionIDs: [Int]
 }
 
+/// Groups consecutive sentences into acoustic paragraphs:
+/// - Across physical channels (`.mine` <-> `.remote`), always start a new paragraph.
+/// - Within remote audio (`.remote` -> `.remote`), start a new paragraph ONLY when:
+///   1. `config.splitOnSpeaker` is true AND both previous and current have non-nil confirmed speaker
+///      labels that differ (`Some(a) != Some(b)` — unassigned `nil` remote speech never causes a split), OR
+///   2. `prev.segmentID != curr.segmentID` and the segment acoustic silence gap `currStart - prevEnd >= config.pauseSeconds`.
+/// - When a remote paragraph starts unassigned (`nil`) and a subsequent sentence has a confirmed label,
+///   the paragraph adopts that label.
+/// Recomputed directly from ordered sentences on every update (no frozen stale membership, no char-count splits).
 struct CaptionParagraphLayout: Equatable, Sendable {
     private(set) var paragraphs: [CaptionParagraph] = []
 
-    mutating func update(sections: [Section]) {
-        let byID = Dictionary(uniqueKeysWithValues: sections.map { ($0.id, $0) })
-        paragraphs = paragraphs.compactMap { paragraph in
-            var retained = paragraph
-            retained.sectionIDs.removeAll { byID[$0] == nil }
-            return retained.sectionIDs.isEmpty ? nil : retained
-        }
-        let assigned = Set(paragraphs.flatMap(\.sectionIDs))
-        for section in sections where !assigned.contains(section.id) {
-            if let last = paragraphs.last,
-               let previous = last.sectionIDs.last.flatMap({ byID[$0] }),
-               previous.speaker == section.speaker,
-               section.startedAt.timeIntervalSince(previous.startedAt) < 20 {
-                let source = TranscriptText.join(last.sectionIDs.compactMap { byID[$0]?.sourceText })
-                let chinese = TranscriptText.containsChinese(source)
-                let endsSentence = SpeechHypothesis().revising(previous.sourceText).last?.endsSentence == true
-                if source.count < (chinese ? 96 : 240)
-                    || (source.count < (chinese ? 144 : 360) && !endsSentence) {
-                    paragraphs[paragraphs.count - 1].sectionIDs.append(section.id)
-                    continue
+    mutating func update(
+        sections: [Section],
+        segmentTimes: [Int: SegmentTime] = [:],
+        config: AcousticParagraphConfig = AcousticParagraphConfig()
+    ) {
+        var out: [CaptionParagraph] = []
+        var previous: Section?
+
+        for section in sections {
+            guard !section.sourceText.trimmed.isEmpty || !section.targetText.trimmed.isEmpty else { continue }
+            let startsNewParagraph: Bool
+            if let prev = previous {
+                let channelChanged = prev.speaker.isMine != section.speaker.isMine
+                let remoteSpeakerChanged: Bool
+                if !channelChanged && config.splitOnSpeaker && !section.speaker.isMine {
+                    let prevLabel = prev.speaker.remoteLabel ?? out.last?.speaker.remoteLabel
+                    let currLabel = section.speaker.remoteLabel
+                    if let prevLabel, let currLabel, prevLabel != currLabel {
+                        remoteSpeakerChanged = true
+                    } else {
+                        remoteSpeakerChanged = false
+                    }
+                } else {
+                    remoteSpeakerChanged = false
+                }
+
+                let longPause: Bool
+                if let prevSeg = prev.segmentID, let currSeg = section.segmentID {
+                    if prevSeg != currSeg {
+                        let prevEnd = segmentTimes[prevSeg]?.endSeconds ?? prev.endOffsetSec
+                        let currStart = segmentTimes[currSeg]?.startSeconds ?? section.startOffsetSec
+                        if let prevEnd, let currStart {
+                            longPause = (currStart - prevEnd) >= config.pauseSeconds
+                        } else {
+                            longPause = false
+                        }
+                    } else {
+                        longPause = false
+                    }
+                } else if let prevEnd = prev.endOffsetSec, let currStart = section.startOffsetSec {
+                    longPause = (currStart - prevEnd) >= config.pauseSeconds
+                } else {
+                    // Legacy saved lines written before acoustic offsets were persisted.
+                    longPause = section.startedAt.timeIntervalSince(prev.startedAt) >= max(20.0, config.pauseSeconds * 10)
+                }
+
+                startsNewParagraph = channelChanged || remoteSpeakerChanged || longPause
+            } else {
+                startsNewParagraph = true
+            }
+
+            if startsNewParagraph {
+                out.append(CaptionParagraph(id: section.id, speaker: section.speaker, sectionIDs: [section.id]))
+            } else {
+                out[out.count - 1].sectionIDs.append(section.id)
+                if out[out.count - 1].speaker == .remote, section.speaker.remoteLabel != nil {
+                    out[out.count - 1].speaker = section.speaker
                 }
             }
-            paragraphs.append(CaptionParagraph(id: section.id, sectionIDs: [section.id]))
+            previous = section
         }
+
+        paragraphs = out
     }
 }

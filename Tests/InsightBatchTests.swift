@@ -172,7 +172,7 @@ final class InsightBatchTests: XCTestCase {
         let raw = await provider.users[0]
         let input = try JSONDecoder().decode(InsightInput.self, from: Data(raw.utf8))
         XCTAssertEqual(input.sources.first?.text, "Original agreement")
-        coordinator.selectedHistoryRecord = try history.createDraft(languagePair: .englishToEnglish)
+        coordinator.selectedHistoryRecord = try history.createDraft(translateToChinese: false)
         XCTAssertTrue(engine.batchMeetingIDs.contains(record.id))
         XCTAssertTrue(engine.states.values.allSatisfy { $0 == .generating })
         XCTAssertEqual(coordinator.backgroundActivity(for: record.id), "Generating insights")
@@ -210,8 +210,8 @@ final class InsightBatchTests: XCTestCase {
 
     func testAutomaticRequestSharesTheSixRequestLimitAndCompletionRefillsBatch() async throws {
         let (history, record, engine, provider) = try environment(definitionCount: 7)
-        let other = try history.createDraft(languagePair: .englishToEnglish)
-        try history.beginCapture(other, languagePair: .englishToEnglish)
+        let other = try history.createDraft(translateToChinese: false)
+        try history.beginCapture(other, translateToChinese: false)
         let definition = try XCTUnwrap(other.definitions.first)
         definition.automaticallyUpdates = true
         let now = Date(timeIntervalSince1970: 1_000)
@@ -241,7 +241,7 @@ final class InsightBatchTests: XCTestCase {
 
     func testMultipleMeetingsShareCapacityAndStoppingOneDoesNotCancelTheOther() async throws {
         let (history, first, engine, provider) = try environment(definitionCount: 6)
-        let second = try history.createDraft(languagePair: .englishToEnglish)
+        let second = try history.createDraft(translateToChinese: false)
         try history.setStatus(second, .ended)
         engine.generateAll(record: first, sources: Phase2Fixture.source("First meeting"), vocabulary: [], elapsedSeconds: 20)
         try await Phase2Fixture.waitUntil { await provider.count == 6 }
@@ -265,7 +265,7 @@ final class InsightBatchTests: XCTestCase {
 
     func testStandaloneSummaryQueuesBehindOtherMeetingWithoutCancellingIt() async throws {
         let (history, first, engine, provider) = try environment(definitionCount: 6)
-        let second = try history.createDraft(languagePair: .englishToEnglish)
+        let second = try history.createDraft(translateToChinese: false)
         try history.setStatus(second, .ended)
         engine.generateAll(record: first, sources: Phase2Fixture.source(), vocabulary: [], elapsedSeconds: 20)
         try await Phase2Fixture.waitUntil { await provider.count == 6 }
@@ -293,7 +293,7 @@ final class InsightBatchTests: XCTestCase {
         try await Phase2Fixture.waitUntil { await provider.count == 6 }
         engine.stopRecording(first.id)
         XCTAssertTrue(engine.batchMeetingIDs.contains(first.id))
-        let second = try history.createDraft(languagePair: .englishToEnglish)
+        let second = try history.createDraft(translateToChinese: false)
         try history.setStatus(second, .ended)
         engine.generateAll(record: second, sources: Phase2Fixture.source(), vocabulary: [], elapsedSeconds: 20)
         let id = second.id
@@ -314,8 +314,8 @@ final class InsightBatchTests: XCTestCase {
 
     private func environment(definitionCount: Int = 3) throws -> (MeetingHistoryStore, MeetingRecord, InsightEngine, ControlledInsightProvider) {
         let history = try Phase2Fixture.history()
-        let record = try history.createDraft(languagePair: .englishToEnglish)
-        try history.beginCapture(record, languagePair: .englishToEnglish)
+        let record = try history.createDraft(translateToChinese: false)
+        try history.beginCapture(record, translateToChinese: false)
         for index in 1..<definitionCount {
             let definition = InsightDefinition(title: "Focus \(index)", prompt: "Review focus \(index)")
             definition.createdAt = record.orderedDefinitions[0].createdAt.addingTimeInterval(Double(index))
