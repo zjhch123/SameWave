@@ -675,10 +675,11 @@ final class FiveModelPipelineTests: XCTestCase {
         let capturedPrompt = await backend.lastPrompt
         let capturedStop = await backend.lastStop
         XCTAssertTrue(capturedPrompt.contains("<|im_start|>system\n"))
-        XCTAssertTrue(capturedPrompt.contains("Glossary (keep these exact English terms untranslated):"))
-        XCTAssertTrue(capturedPrompt.contains("SameWave -> SameWave"))
-        XCTAssertTrue(capturedPrompt.contains("Wallet -> Wallet"))
-        XCTAssertTrue(capturedPrompt.contains("Bestla -> Bestla"))
+        XCTAssertTrue(capturedPrompt.contains("\u{300C}SameWave\u{300D}"))
+        XCTAssertTrue(capturedPrompt.contains("\u{300C}Bestla\u{300D}"))
+        XCTAssertTrue(capturedPrompt.contains("\u{300C}Wallet\u{300D}"))
+        XCTAssertTrue(capturedPrompt.contains("IMPORTANT: Keep these exact English terms untranslated verbatim"))
+        XCTAssertTrue(capturedPrompt.contains("SameWave, Bestla, Wallet"))
         XCTAssertFalse(capturedPrompt.contains("UnusedTerm"))
         XCTAssertTrue(capturedPrompt.contains("<think>\n\n</think>\n\n我们"))
         XCTAssertTrue(capturedStop.contains("\n"))
@@ -688,8 +689,9 @@ final class FiveModelPipelineTests: XCTestCase {
         translator.updateVocabulary(["Scorecard", "XPay"])
         _ = try await translator.translate("Check the Scorecard on X Pay.", context: [])
         let updatedPrompt = await backend.lastPrompt
-        XCTAssertTrue(updatedPrompt.contains("Scorecard -> Scorecard"))
-        XCTAssertTrue(updatedPrompt.contains("X Pay -> XPay"))
+        XCTAssertTrue(updatedPrompt.contains("\u{300C}Scorecard\u{300D}"))
+        XCTAssertTrue(updatedPrompt.contains("\u{300C}XPay\u{300D}"))
+        XCTAssertTrue(updatedPrompt.contains("Scorecard, XPay"))
 
         let compactTranslator = QwenIncrementalTranslator(
             backend: backend,
@@ -698,9 +700,19 @@ final class FiveModelPipelineTests: XCTestCase {
         )
         _ = try await compactTranslator.translate("Check Scorecard on X Pay.", context: [])
         let compactPrompt = await backend.lastPrompt
-        XCTAssertTrue(compactPrompt.contains("Glossary (keep these exact English terms untranslated):"))
-        XCTAssertTrue(compactPrompt.contains("Scorecard -> Scorecard"))
-        XCTAssertTrue(compactPrompt.contains("X Pay -> XPay"))
+        XCTAssertTrue(compactPrompt.contains("\u{300C}Scorecard\u{300D}"))
+        XCTAssertTrue(compactPrompt.contains("\u{300C}XPay\u{300D}"))
+        XCTAssertTrue(compactPrompt.contains("IMPORTANT: Keep these exact English terms untranslated verbatim"))
+
+        // Bracket stripping removes echoed glossary brackets while keeping non-empty targetPrefix immutable.
+        XCTAssertEqual(
+            QwenIncrementalTranslator.cleanContinuation(
+                targetPrefix: "我们",
+                generated: "检查\u{300C}Wallet\u{300D}和\u{300C}Scorecard\u{300D}。",
+                stripGlossaryBrackets: true
+            ),
+            "我们检查Wallet和Scorecard。"
+        )
 
         // Empty prefix strips leading labels, outer quotes, and CRLF / LF / Unicode line breaks.
         XCTAssertEqual(
@@ -741,9 +753,9 @@ final class FiveModelPipelineTests: XCTestCase {
             ["SSE -> SSE"]
         )
 
-        // Exact case-sensitive short acronyms, multi-word phrases, and adjacent word n-grams match cleanly.
+        // Exact case-sensitive short acronyms, multi-word phrases (longest span wins), and adjacent word n-grams match cleanly.
         let positive = QwenIncrementalTranslator.relevantGlossaryMappings(
-            for: "Check SAW, SSE, Bestla, M365 Copilot, and X Pay today.",
+            for: "Check SAW, SSE, Bestla, M365 Copilot, Copilot's reply, and X Pay today.",
             vocabulary: SpeechVocabularySettings.defaultPhrases
         )
         XCTAssertEqual(
@@ -752,10 +764,59 @@ final class FiveModelPipelineTests: XCTestCase {
                 "SAW -> SAW",
                 "SSE -> SSE",
                 "Bestla -> Bestla",
-                "Copilot -> Copilot",
                 "M365 Copilot -> M365 Copilot",
+                "Copilot -> Copilot",
                 "X Pay -> XPay",
             ])
+        )
+
+        // Inflections, plurals, possessives, hyphenated joins, and ASR casing drift on acronyms match cleanly.
+        let inflected = QwenIncrementalTranslator.relevantGlossaryMappings(
+            for: "Updated Scorecards, FileItems, Wallets, and File Items while bootstrapping Ias, I.A.S., X-Pay, 1js, and m365 copilot.",
+            vocabulary: SpeechVocabularySettings.defaultPhrases + ["IAS"]
+        )
+        XCTAssertEqual(
+            Set(inflected),
+            Set([
+                "Scorecards -> Scorecard",
+                "FileItems -> FileItem",
+                "Wallets -> Wallet",
+                "File Items -> FileItem",
+                "bootstrapping -> bootstrap",
+                "Ias -> IAS",
+                "I.A.S. -> IAS",
+                "X-Pay -> XPay",
+                "1js -> 1JS",
+                "m365 copilot -> M365 Copilot",
+            ])
+        )
+
+        // Common short English words in Title-case or lowercase must NEVER match short all-caps acronyms.
+        let safeAcronyms = QwenIncrementalTranslator.relevantGlossaryMappings(
+            for: "Saw the team make much Ado about Add and Pr yesterday.",
+            vocabulary: SpeechVocabularySettings.defaultPhrases + ["ADD"]
+        )
+        XCTAssertEqual(safeAcronyms, [])
+
+        // Opus-MT draft masking & restoration preserves exact terms and rejects dropped placeholders cleanly.
+        let masked = try! XCTUnwrap(OpusMTTranslator.maskGlossaryTerms(
+            in: "Please verify Wallet and Scorecard before bootstrapping.",
+            normalizedVocabulary: SpeechVocabularySettings.normalized(["Wallet", "Scorecard", "bootstrap"])
+        ))
+        XCTAssertEqual(masked.maskedText, "Please verify QX0 and QX1 before QX2.")
+        XCTAssertEqual(
+            OpusMTTranslator.restoreGlossaryTerms(
+                in: "请先确认 QX0 和 QX1，然后再进行 QX2。",
+                placeholders: masked.placeholders
+            ),
+            "请先确认 Wallet 和 Scorecard，然后再进行 bootstrap。"
+        )
+        XCTAssertNil(
+            OpusMTTranslator.restoreGlossaryTerms(
+                in: "请先确认 QX0 和 QX1。",
+                placeholders: masked.placeholders
+            ),
+            "Dropped placeholder must return nil so OpusMTTranslator falls back cleanly without leaking QX tokens"
         )
 
         // Calling updateVocabulary on LocalSpeechPipeline before/during startup retains the latest terms.

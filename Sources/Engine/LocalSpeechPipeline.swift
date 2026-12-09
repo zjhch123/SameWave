@@ -237,6 +237,7 @@ actor LocalSpeechPipeline {
     private let onBoardPublish: @Sendable (SubtitleBoardSnapshot) async -> Void
 
     private var recognizer: ParakeetRecognizer?
+    private var draftTranslator: OpusMTTranslator?
     private var llmTranslator: QwenIncrementalTranslator?
     private var diarizer: SpeakerDiarizer?
     private var scheduler: TranslationScheduler?
@@ -353,7 +354,8 @@ actor LocalSpeechPipeline {
                         targetToken: ">>cmn_Hans<<",
                         beamSize: 1,
                         numThreads: 2,
-                        powerSaving: config.powerSavingMode
+                        powerSaving: config.powerSavingMode,
+                        vocabulary: latestVocabulary
                     )
                 }
             }
@@ -364,7 +366,7 @@ actor LocalSpeechPipeline {
         let recognizer = try ParakeetRecognizer(
             files: parakeetFiles,
             hotwords: latestVocabulary,
-            hotwordsScore: 2.0,
+            hotwordsScore: 2.5,
             numThreads: 2,
             powerSaving: config.powerSavingMode
         )
@@ -411,6 +413,7 @@ actor LocalSpeechPipeline {
         }
 
         self.recognizer = recognizer
+        self.draftTranslator = draftTranslator
         self.llmTranslator = llmTranslator
         self.diarizer = diarizer
         self.idAllocator = idAllocator
@@ -419,6 +422,7 @@ actor LocalSpeechPipeline {
 
         // Re-apply latestVocabulary in case an edit arrived while models were loading.
         let snapshotVocab = latestVocabulary
+        await draftTranslator?.updateVocabulary(snapshotVocab)
         llmTranslator?.updateVocabulary(snapshotVocab)
         await recognizer.updateHotwords(snapshotVocab)
     }
@@ -514,10 +518,11 @@ actor LocalSpeechPipeline {
         await scheduler?.publishNow()
     }
 
-    /// Update live vocabulary across BOTH Parakeet ASR hotwords and Qwen live translation glossary.
+    /// Update live vocabulary across Parakeet ASR hotwords, Opus-MT drafts, and Qwen live glossary.
     func updateVocabulary(_ phrases: [String]) async {
         latestVocabulary = phrases
         await recognizer?.updateHotwords(phrases)
+        await draftTranslator?.updateVocabulary(phrases)
         llmTranslator?.updateVocabulary(phrases)
     }
 
@@ -562,6 +567,7 @@ actor LocalSpeechPipeline {
         await llamaManager.stop()
 
         recognizer = nil
+        draftTranslator = nil
         llmTranslator = nil
         diarizer = nil
         scheduler = nil
@@ -589,6 +595,7 @@ actor LocalSpeechPipeline {
         eventLog = nil
         await llamaManager.stop()
         recognizer = nil
+        draftTranslator = nil
         llmTranslator = nil
         diarizer = nil
         scheduler = nil

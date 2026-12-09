@@ -10,27 +10,58 @@ struct InsightInspector: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("AI Insights").font(.system(size: 14, weight: .semibold))
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(SameWaveColors.accent)
+                Text("AI Insights")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(SameWaveColors.primaryText)
                 Spacer()
                 Button { settingsNavigation.openAISettings() } label: {
                     Image(systemName: "gearshape")
-                }.buttonStyle(.plain).help("AI Service Settings").accessibilityLabel("AI Service Settings")
-            }.frame(height: 48).padding(.horizontal, 16)
-            Divider()
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(SameWaveColors.secondaryText)
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(.plain)
+                .help("AI Service Settings")
+                .accessibilityLabel("AI Service Settings")
+            }
+            .frame(height: 48)
+            .padding(.horizontal, 16)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(SameWaveColors.borderSubtle).frame(height: 1)
+            }
+
             if let record {
                 ScrollView {
                     // Measure expanded cards together so scrolling never revises estimated heights.
                     VStack(alignment: .leading, spacing: 12) {
                         if !aiSettings.isAvailable {
-                            Button(aiSettings.settingsActionTitle) { settingsNavigation.openAISettings() }
-                                .font(.caption)
-                            Text("Saved results are available offline.")
-                                .font(.system(size: 11)).foregroundStyle(CaptionsView.muted)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Button(aiSettings.settingsActionTitle) { settingsNavigation.openAISettings() }
+                                    .font(.caption.weight(.medium))
+                                    .controlSize(.small)
+                                Text("Saved results are available offline.")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(SameWaveColors.secondaryText)
+                            }
+                            .padding(11)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(SameWaveColors.cardSurface)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(SameWaveColors.borderSubtle, lineWidth: 1)
+                                    )
+                            )
                         }
                         if record.definitions.isEmpty {
                             Text("Add an insight in Meeting Preparation.")
-                                .font(.callout).foregroundStyle(CaptionsView.muted)
+                                .font(.callout)
+                                .foregroundStyle(SameWaveColors.secondaryText)
                         } else {
                             customInsightsHeader(record)
                         }
@@ -46,17 +77,31 @@ struct InsightInspector: View {
                         if record.meetingStatus == .ended {
                             card(.summary, record: record)
                         }
-                    }.padding(12)
+                    }.padding(14)
                 }.id(record.id)
             } else {
-                Text("No meeting selected.\nYour insights will appear here.")
-                    .font(.system(size: 13)).foregroundStyle(CaptionsView.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                Spacer()
+                VStack(spacing: 10) {
+                    Spacer()
+                    ZStack {
+                        Circle()
+                            .fill(SameWaveColors.subtlePillFill)
+                            .frame(width: 44, height: 44)
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(SameWaveColors.tertiaryText)
+                    }
+                    Text("No meeting selected.\nYour insights will appear here.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(SameWaveColors.secondaryText)
+                        .multilineTextAlignment(.center)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+                .padding(16)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(CaptionsView.bg)
+        .background(SameWaveColors.inspectorSurface)
         .onAppear(perform: ensurePalette)
         .onChange(of: record?.id) { _, _ in ensurePalette() }
         .onChange(of: record?.orderedDefinitions.map(\.id)) { _, _ in ensurePalette() }

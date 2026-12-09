@@ -29,26 +29,36 @@ struct MeetingPreparationView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Meeting Preparation").font(.system(size: 20, weight: .semibold))
+                    Text("Meeting Preparation")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(SameWaveColors.primaryText)
                     Spacer()
                     if let onDone {
                         Button("Done", action: onDone).keyboardShortcut(.defaultAction)
                     }
                 }
                 Text("Optional. Start whenever you’re ready.")
-                    .font(.system(size: 13)).foregroundStyle(CaptionsView.muted)
+                    .font(.system(size: 13))
+                    .foregroundStyle(SameWaveColors.secondaryText)
             }
-            .padding(.horizontal, 24).padding(.top, 24).padding(.bottom, 20)
+            .padding(.horizontal, 24).padding(.top, 24).padding(.bottom, 18)
             .frame(maxWidth: 640)
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if let error { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let error { Text(error).font(.caption).foregroundStyle(SameWaveColors.danger).textSelection(.enabled) }
                         preparationCard {
-                            HStack {
-                                Text("Meeting title").font(.system(size: 13, weight: .semibold))
+                            HStack(spacing: 8) {
+                                cardHeaderIcon("textformat", color: SameWaveColors.accent)
+                                Text("Meeting title")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(SameWaveColors.primaryText)
                                 Spacer()
-                                if title == record.userTitle { Text("Saved").font(.caption).foregroundStyle(CaptionsView.muted) }
+                                if title == record.userTitle {
+                                    Text("Saved")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(SameWaveColors.tertiaryText)
+                                }
                             }
                             HStack(spacing: 8) {
                                 TextField("Meeting title", text: $title).textFieldStyle(.roundedBorder)
@@ -67,52 +77,73 @@ struct MeetingPreparationView: View {
                                         .fixedSize()
                                 }
                             } label: {
-                                Text("Vocabulary")
+                                HStack(spacing: 8) {
+                                    cardHeaderIcon("character.book.closed", color: SameWaveColors.speakerColor(for: .remote(label: "S2")))
+                                    Text("Vocabulary")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(SameWaveColors.primaryText)
+                                }
                                 Text("\(record.vocabulary.count) saved terms · This meeting")
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(SameWaveColors.secondaryText)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             if importer.isRunning {
                                 HStack(spacing: 6) {
                                     ProgressView().controlSize(.mini)
                                     Text("Extracting vocabulary · \(importer.completedCount)/\(importer.requests.count)")
-                                }.font(.caption).foregroundStyle(CaptionsView.muted)
+                                }.font(.caption).foregroundStyle(SameWaveColors.secondaryText)
                             } else if !importer.candidates.isEmpty {
                                 Text("\(importer.candidates.count) suggested terms · Open Manage to choose")
-                                    .font(.caption).foregroundStyle(CaptionsView.accent)
+                                    .font(.caption).foregroundStyle(SameWaveColors.accent)
                             } else if importer.canRetry {
                                 Text("Extraction incomplete · Open Manage to retry")
-                                    .font(.caption).foregroundStyle(CaptionsView.muted)
+                                    .font(.caption).foregroundStyle(SameWaveColors.secondaryText)
                             } else if case .failed = importer.state {
                                 Text("Extraction failed · Open Manage to try again")
-                                    .font(.caption).foregroundStyle(.red)
+                                    .font(.caption).foregroundStyle(SameWaveColors.danger)
                             }
                             if record.vocabulary.isEmpty {
                                 Text("Add terms yourself or extract them from Context.")
-                                    .font(.system(size: 12)).foregroundStyle(CaptionsView.muted)
+                                    .font(.system(size: 12)).foregroundStyle(SameWaveColors.secondaryText)
                             } else {
                                 VocabularyPreviewLayout {
                                     ForEach(Array(record.confirmedVocabulary.prefix(12)), id: \.self) { phrase in
-                                        Text(phrase).lineLimit(1).font(.system(size: 11))
+                                        Text(phrase).lineLimit(1)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(SameWaveColors.primaryText)
                                             .help(phrase)
-                                            .padding(.horizontal, 7).padding(.vertical, 3)
-                                            .background(.white, in: RoundedRectangle(cornerRadius: 5))
+                                            .padding(.horizontal, 8).padding(.vertical, 3.5)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .fill(SameWaveColors.cardInner)
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                            .strokeBorder(SameWaveColors.borderSubtle, lineWidth: 0.75)
+                                                    )
+                                            )
                                     }
                                     if record.vocabulary.count > 12 {
-                                        Text("+\(record.vocabulary.count - 12)").font(.caption).foregroundStyle(CaptionsView.muted)
+                                        Text("+\(record.vocabulary.count - 12)")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(SameWaveColors.tertiaryText)
+                                            .padding(.horizontal, 4)
+                                            .padding(.vertical, 3.5)
                                     }
                                 }
                             }
                         }
                         preparationCard {
-                            HStack {
-                                Text("AI Insights").font(.system(size: 13, weight: .semibold))
+                            HStack(spacing: 8) {
+                                cardHeaderIcon("sparkles", color: SameWaveColors.speakerColor(for: .remote(label: "S5")))
+                                Text("AI Insights")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(SameWaveColors.primaryText)
                                 Spacer()
                                 Button { addingDefinition = true } label: { Label("Add…", systemImage: "plus") }
                                     .controlSize(.small)
                             }
                             ForEach(record.orderedDefinitions) { definition in
-                                Divider()
+                                Divider().overlay(SameWaveColors.borderSubtle)
                                 LabeledContent {
                                     HStack {
                                         Spacer(minLength: 8)
@@ -120,23 +151,26 @@ struct MeetingPreparationView: View {
                                             .fixedSize()
                                     }
                                 } label: {
-                                    Text(definition.title).fixedSize(horizontal: false, vertical: true)
+                                    Text(definition.title)
+                                        .foregroundStyle(SameWaveColors.primaryText)
+                                        .fixedSize(horizontal: false, vertical: true)
                                     Text(definition.automaticallyUpdates ? String(localized: "Automatic") : String(localized: "Manual"))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(SameWaveColors.secondaryText)
                                 }
                             }
                             if record.definitions.isEmpty {
-                                Text("Add an insight when you need one.").font(.callout).foregroundStyle(CaptionsView.muted)
+                                Text("Add an insight when you need one.")
+                                    .font(.callout).foregroundStyle(SameWaveColors.secondaryText)
                             }
                             if !record.archivedInsightConfigurations.isEmpty {
                                 Button("Saved results from removed insights…") { showingArchive = true }
-                                    .buttonStyle(.plain).font(.caption).foregroundStyle(CaptionsView.accent)
+                                    .buttonStyle(.plain).font(.caption).foregroundStyle(SameWaveColors.accent)
                             }
                         }
                     }.padding(.horizontal, 24).padding(.bottom, 24).frame(maxWidth: 640)
                         .frame(maxWidth: .infinity, alignment: .top)
                 }
-                .foregroundStyle(CaptionsView.fg)
+                .foregroundStyle(SameWaveColors.primaryText)
                 .onChange(of: contextFocusRequest) { _, _ in proxy.scrollTo("context", anchor: .top) }
                 .sheet(isPresented: $managingVocabulary, onDismiss: {
                     if returningToContext { contextFocusRequest += 1; returningToContext = false }
@@ -160,13 +194,32 @@ struct MeetingPreparationView: View {
                 }
             }
         }
-        .foregroundStyle(CaptionsView.fg)
+        .background(SameWaveColors.canvas)
+        .foregroundStyle(SameWaveColors.primaryText)
+    }
+
+    private func cardHeaderIcon(_ systemName: String, color: Color) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(color)
+            .frame(width: 22, height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(color.opacity(0.13))
+            )
     }
 
     private func preparationCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10, content: content)
-            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-            .background(CaptionsView.surface, in: RoundedRectangle(cornerRadius: 12))
+        VStack(alignment: .leading, spacing: 11, content: content)
+            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(SameWaveColors.cardSurface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(SameWaveColors.borderSubtle, lineWidth: 1)
+                    )
+            )
     }
 
     private func saveTitle() {

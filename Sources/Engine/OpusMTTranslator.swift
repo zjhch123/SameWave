@@ -27,17 +27,21 @@ private final class OwnedCT2Handle {
 }
 
 /// Fast CPU INT8 Opus-MT en-zh draft translator backed by `CTranslate2Bridge.xcframework`.
+/// Protects matched vocabulary terms with opaque `QX<n>` placeholders so instant drafts preserve
+/// exact English terms before Qwen commits (falling back to raw translation if any placeholder drops).
 actor OpusMTTranslator: DraftTranslatorProtocol {
     nonisolated let unownedExecutor: UnownedSerialExecutor
     private let queue: DispatchSerialQueue
     private let handle: OwnedCT2Handle
+    private var normalizedVocabulary: [String]
 
     init(
         modelDirectoryURL: URL,
         targetToken: String = ">>cmn_Hans<<",
         beamSize: Int = 1,
         numThreads: Int = 2,
-        powerSaving: Bool = false
+        powerSaving: Bool = false,
+        vocabulary: [String] = []
     ) throws {
         let queue = DispatchSerialQueue(
             label: "com.plus.samewave.opusmt",
@@ -45,6 +49,7 @@ actor OpusMTTranslator: DraftTranslatorProtocol {
         )
         self.queue = queue
         self.unownedExecutor = queue.asUnownedSerialExecutor()
+        self.normalizedVocabulary = SpeechVocabularySettings.normalized(vocabulary)
 
         var errorPtr: UnsafeMutablePointer<CChar>?
         let rawHandle = modelDirectoryURL.path.withCString { dirCStr in
@@ -68,10 +73,65 @@ actor OpusMTTranslator: DraftTranslatorProtocol {
         self.handle = OwnedCT2Handle(pointer: rawHandle)
     }
 
+    func updateVocabulary(_ phrases: [String]) {
+        normalizedVocabulary = SpeechVocabularySettings.normalized(phrases)
+    }
+
     func translate(_ text: String) async throws -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
+
+        if let masked = Self.maskGlossaryTerms(in: trimmed, normalizedVocabulary: normalizedVocabulary) {
+            let draft = TranscriptText.singleLine(try Self.translateSync(handle: handle.pointer, text: masked.maskedText))
+            if let restored = Self.restoreGlossaryTerms(in: draft, placeholders: masked.placeholders) {
+                return restored
+            }
+        }
         return TranscriptText.singleLine(try Self.translateSync(handle: handle.pointer, text: trimmed))
+    }
+
+    /// Replace matched glossary terms with short opaque `QX<n>` tokens that MarianMT copies verbatim.
+    static func maskGlossaryTerms(
+        in source: String,
+        normalizedVocabulary: [String]
+    ) -> (maskedText: String, placeholders: [(token: String, term: String)])? {
+        let matches = GlossaryMatcher.matches(in: source, normalizedTerms: normalizedVocabulary)
+        guard !matches.isEmpty else { return nil }
+
+        // Choose a placeholder prefix guaranteed not to occur anywhere in `source`.
+        let candidatePrefixes = ["QX", "QZ", "Q9X", "XKQ"]
+        let prefix = candidatePrefixes.first { !source.localizedCaseInsensitiveContains($0) } ?? "QX9K"
+
+        var tokenByTerm: [String: String] = [:]
+        var placeholders: [(token: String, term: String)] = []
+        let masked = GlossaryMatcher.rewrite(source, matches: matches) { match in
+            if let existing = tokenByTerm[match.canonicalTerm] {
+                return existing
+            }
+            let token = "\(prefix)\(placeholders.count)"
+            tokenByTerm[match.canonicalTerm] = token
+            placeholders.append((token: token, term: match.canonicalTerm))
+            return token
+        }
+        return (masked, placeholders)
+    }
+
+    /// Restore every placeholder token back to its exact glossary term.
+    /// Returns `nil` if any token was dropped or altered so callers fall back cleanly with zero leakage.
+    static func restoreGlossaryTerms(
+        in output: String,
+        placeholders: [(token: String, term: String)]
+    ) -> String? {
+        guard !output.isEmpty else { return nil }
+        for entry in placeholders {
+            guard output.contains(entry.token) else { return nil }
+        }
+        var restored = output
+        // Replace higher indices first so QX10 is never partially matched by QX1.
+        for entry in placeholders.reversed() {
+            restored = restored.replacingOccurrences(of: entry.token, with: entry.term)
+        }
+        return restored
     }
 
     private static func translateSync(handle: UnsafeMutableRawPointer, text: String) throws -> String {

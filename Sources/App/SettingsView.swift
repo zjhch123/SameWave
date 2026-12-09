@@ -132,6 +132,7 @@ private struct SettingsHostWindow: NSViewRepresentable {
 
 struct SettingsView: View {
     @Environment(SettingsNavigation.self) private var navigation
+    @Environment(FloatingSubtitlePanelController.self) private var floatingSubtitles: FloatingSubtitlePanelController?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -190,7 +191,8 @@ struct SettingsView: View {
                             }
                         },
                         onParagraphSettingsChanged: { navigation.coordinator?.syncParagraphConfig() },
-                        onModelRequirementChanged: { navigation.modelManager.refreshStatus() }
+                        onModelRequirementChanged: { navigation.modelManager.refreshStatus() },
+                        onOverlaySettingsChanged: { floatingSubtitles?.applyWindowBehavior() }
                     )
                 }
                 if navigation.selectedTab == .models {
@@ -225,6 +227,7 @@ struct SettingsView: View {
             .padding(12)
         }
         .frame(width: 600, height: 540)
+        .background(Color(nsColor: .windowBackgroundColor))
         .onExitCommand { dismiss() }
     }
 }

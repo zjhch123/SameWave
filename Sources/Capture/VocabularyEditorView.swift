@@ -296,7 +296,7 @@ private struct VocabularySavedTermsView: View {
                 Text("\(editor.phrases.count)").foregroundStyle(.secondary)
             }
         } footer: {
-            Text("English recognition uses saved terms at Start or Resume.")
+            Text("Saved terms apply immediately to live recognition and translation, and on Start or Resume.")
         }
     }
 }

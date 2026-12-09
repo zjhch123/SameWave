@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Named parts are always expanded and share their parent's version selection.
@@ -5,28 +6,47 @@ struct MeetingSummaryCards: View {
     let summary: MeetingSummary?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             ForEach(Array((summary ?? .empty).parts.enumerated()), id: \.element.id) { index, part in
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(LocalizedStringKey(part.title), systemImage: part.symbol)
-                        .font(.system(size: 12, weight: .semibold))
+                let accent = InsightCardPalette.accent(index)
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 7) {
+                        Image(systemName: part.symbol)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(accent)
+                            .frame(width: 20, height: 20)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(accent.opacity(0.14))
+                            )
+                        Text(LocalizedStringKey(part.title))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(SameWaveColors.primaryText)
+                    }
                     if summary == nil {
-                        Text("No content yet.").foregroundStyle(CaptionsView.muted)
+                        Text("No content yet.").foregroundStyle(SameWaveColors.secondaryText)
                     } else if part.items.isEmpty {
-                        Text(LocalizedStringKey(part.emptyMessage)).foregroundStyle(CaptionsView.muted)
+                        Text(LocalizedStringKey(part.emptyMessage)).foregroundStyle(SameWaveColors.secondaryText)
                     } else {
                         ForEach(Array(part.items.enumerated()), id: \.offset) { _, item in
                             HStack(alignment: .top, spacing: 7) {
-                                Text("•").foregroundStyle(CaptionsView.muted)
+                                Text("•").foregroundStyle(accent.opacity(0.85))
                                 Text(item).textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
                 }
-                .font(.system(size: 13)).lineSpacing(3).foregroundStyle(CaptionsView.fg)
+                .font(.system(size: 13)).lineSpacing(3).foregroundStyle(SameWaveColors.primaryText)
                 .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(InsightCardPalette.fill(index), in: RoundedRectangle(cornerRadius: 12))
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(InsightCardPalette.fill(index))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(InsightCardPalette.border(index), lineWidth: 1)
+                        )
+                )
                 .accessibilityElement(children: .contain).accessibilityLabel(LocalizedStringKey(part.title))
             }
         }
@@ -35,11 +55,43 @@ struct MeetingSummaryCards: View {
 
 extension InsightCardPalette {
     @MainActor static func fill(_ slot: Int) -> Color {
-        switch slot % 4 {
-        case 0: Color(red: 0.940, green: 0.967, blue: 0.993)
-        case 1: Color(red: 0.961, green: 0.949, blue: 0.988)
-        case 2: Color(red: 0.930, green: 0.969, blue: 0.949)
-        default: CaptionsView.surface
+        switch slot % 5 {
+        case 0:
+            SameWaveColors.dynamic(
+                light: NSColor(srgbRed: 0.945, green: 0.969, blue: 0.996, alpha: 1.0),
+                dark:  NSColor(srgbRed: 0.118, green: 0.153, blue: 0.212, alpha: 1.0)
+            )
+        case 1:
+            SameWaveColors.dynamic(
+                light: NSColor(srgbRed: 0.965, green: 0.949, blue: 0.992, alpha: 1.0),
+                dark:  NSColor(srgbRed: 0.149, green: 0.129, blue: 0.208, alpha: 1.0)
+            )
+        case 2:
+            SameWaveColors.dynamic(
+                light: NSColor(srgbRed: 0.933, green: 0.973, blue: 0.953, alpha: 1.0),
+                dark:  NSColor(srgbRed: 0.110, green: 0.169, blue: 0.145, alpha: 1.0)
+            )
+        case 3:
+            SameWaveColors.dynamic(
+                light: NSColor(srgbRed: 0.988, green: 0.965, blue: 0.933, alpha: 1.0),
+                dark:  NSColor(srgbRed: 0.180, green: 0.149, blue: 0.114, alpha: 1.0)
+            )
+        default:
+            SameWaveColors.cardSurface
         }
+    }
+
+    @MainActor static func accent(_ slot: Int) -> Color {
+        switch slot % 5 {
+        case 0: SameWaveColors.accent
+        case 1: SameWaveColors.speakerColor(for: .remote(label: "S5"))
+        case 2: SameWaveColors.success
+        case 3: SameWaveColors.warning
+        default: SameWaveColors.speakerColor(for: .remote(label: "S2"))
+        }
+    }
+
+    @MainActor static func border(_ slot: Int) -> Color {
+        accent(slot).opacity(0.18)
     }
 }

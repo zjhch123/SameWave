@@ -7,9 +7,74 @@ struct SubtitleSettingsView: View {
     let onToggleTranslateToChinese: (Bool) -> Void
     let onParagraphSettingsChanged: () -> Void
     let onModelRequirementChanged: () -> Void
+    var onOverlaySettingsChanged: () -> Void = {}
 
     var body: some View {
         Form {
+            SwiftUI.Section("Live Preview") {
+                LiveSubtitlePreviewCard(settings: settings)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
+            }
+
+            SwiftUI.Section("Floating Subtitle Appearance") {
+                if settings.translateToChinese {
+                    Picker("Layout", selection: $settings.overlayLayout) {
+                        ForEach(OverlayLayout.allCases) { layout in
+                            Text(layout.localizedLabel).tag(layout)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                if settings.translateToChinese {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text("Chinese Font Size")
+                            Spacer()
+                            Text("\(Int(settings.overlayChineseFontSize)) pt")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $settings.overlayChineseFontSize, in: 14...40, step: 1)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text("English Font Size")
+                        Spacer()
+                        Text("\(Int(settings.overlayEnglishFontSize)) pt")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $settings.overlayEnglishFontSize, in: 11...32, step: 1)
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text("Background Opacity")
+                        Spacer()
+                        Text("\(Int((settings.overlayOpacity * 100).rounded()))%")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $settings.overlayOpacity, in: 0.0...1.0, step: 0.05)
+                        .onChange(of: settings.overlayOpacity) { _, _ in onOverlaySettingsChanged() }
+                }
+
+                if settings.translateToChinese {
+                    Toggle("Show English", isOn: $settings.overlayShowEnglish)
+                        .toggleStyle(.switch)
+                }
+
+                Toggle("Show Speaker Labels", isOn: $settings.overlayShowSpeakerLabels)
+                    .toggleStyle(.switch)
+
+                Toggle("Show on All Spaces", isOn: $settings.overlayAllSpaces)
+                    .toggleStyle(.switch)
+                    .onChange(of: settings.overlayAllSpaces) { _, _ in onOverlaySettingsChanged() }
+            }
+
             SwiftUI.Section("Translation") {
                 Toggle(isOn: Binding(
                     get: { settings.translateToChinese },
@@ -114,5 +179,87 @@ struct SubtitleSettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// Interactive preview that mirrors `FloatingSubtitleView` live as appearance controls change.
+private struct LiveSubtitlePreviewCard: View {
+    let settings: EngineSettings
+
+    private var sampleParagraphs: [(speaker: Speaker, sections: [Section], isPast: Bool)] {
+        var s1 = Section(id: 0, speaker: .remote(label: "S1"))
+        s1.committedSource = ["We verified the XPay rollout and Wallet metrics."]
+        // Sample Simplified Chinese preview text (encoded as scalar escapes to keep source ASCII-clean).
+        s1.committedTarget = "\u{6211}\u{4EEC}\u{5DF2}\u{9A8C}\u{8BC1} XPay \u{53D1}\u{5E03}\u{8BA1}\u{5212}\u{548C} Wallet \u{6307}\u{6807}\u{3002}"
+        s1.targetText = s1.committedTarget
+        s1.contentState = .sealed
+        s1.translationState = .done
+
+        var s2 = Section(id: 1, speaker: .mine)
+        s2.committedSource = ["Sounds great, let's check Scorecard"]
+        s2.interimSource = "before Friday."
+        s2.committedTarget = "\u{592A}\u{597D}\u{4E86}\u{FF0C}\u{6211}\u{4EEC}\u{63A5}\u{4E0B}\u{6765}\u{67E5}\u{770B} Scorecard"
+        s2.pendingTarget = "\u{FF0C}\u{5728}\u{5468}\u{4E94}\u{4E4B}\u{524D}\u{3002}"
+        s2.targetText = s2.committedTarget + s2.pendingTarget
+        s2.contentState = .open
+        s2.translationState = .translating
+
+        return [
+            (.remote(label: "S1"), [s1], true),
+            (.mine, [s2], false),
+        ]
+    }
+
+    var body: some View {
+        let previewScale: Double = 0.78
+        let showEnglish = !settings.translateToChinese || settings.overlayShowEnglish
+        ZStack {
+            // Subtle wallpaper backdrop so opacity adjustments (0%–100%) are immediately visible.
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.20, green: 0.34, blue: 0.56),
+                            Color(red: 0.31, green: 0.25, blue: 0.46),
+                            Color(red: 0.16, green: 0.38, blue: 0.44),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+
+            ZStack {
+                FloatingGlassBackdrop(
+                    opacity: settings.overlayOpacity,
+                    cornerRadius: 12,
+                    isLocked: false
+                )
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(sampleParagraphs.enumerated()), id: \.offset) { _, item in
+                        FloatingParagraphRow(
+                            speaker: item.speaker,
+                            sections: item.sections,
+                            isPast: item.isPast,
+                            translationEnabled: settings.translateToChinese,
+                            showEnglish: showEnglish,
+                            showSpeakerBadges: settings.overlayShowSpeakerLabels,
+                            layout: settings.overlayLayout,
+                            chineseFontSize: max(12, settings.overlayChineseFontSize * previewScale),
+                            englishFontSize: max(10, settings.overlayEnglishFontSize * previewScale),
+                            lowOpacityBackdrop: settings.overlayOpacity < 0.25
+                        )
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            }
+            .padding(10)
+        }
+        .frame(maxWidth: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(SameWaveColors.borderSubtle, lineWidth: 1)
+        )
     }
 }

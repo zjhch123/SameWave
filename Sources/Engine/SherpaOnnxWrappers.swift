@@ -192,7 +192,7 @@ actor ParakeetRecognizer: OfflineASRRecognizer {
     init(
         files: ModelFiles,
         hotwords: [String] = [],
-        hotwordsScore: Float = 2.0,
+        hotwordsScore: Float = 2.5,
         numThreads: Int = 2,
         powerSaving: Bool = false
     ) throws {

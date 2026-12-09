@@ -57,7 +57,7 @@ final class RealFiveModelSmokeTests: XCTestCase {
         let vad = try SileroVADEngine(modelURL: vadURL, threshold: 0.5, minSilenceSeconds: 0.4)
         let parakeet = try ParakeetRecognizer(files: parakeetFiles, hotwords: vocabulary, hotwordsScore: 2.0, numThreads: 2)
         let titanet = try TitaNetEmbedder(modelURL: titanetURL, numThreads: 2)
-        let opus = try OpusMTTranslator(modelDirectoryURL: opusDir, targetToken: ">>cmn_Hans<<", beamSize: 1, numThreads: 2)
+        let opus = try OpusMTTranslator(modelDirectoryURL: opusDir, targetToken: ">>cmn_Hans<<", beamSize: 1, numThreads: 2, vocabulary: vocabulary)
         let cpuLoadMs = loadStart.duration(to: clock.now).ms
 
         // 2. Start bundled llama-server with Qwen3.5-2B-Q4_K_M.gguf
@@ -213,6 +213,181 @@ final class RealFiveModelSmokeTests: XCTestCase {
         ======================================
         """
         print(report)
+    }
+
+    func testEmpiricalVocabularyAudit() async throws {
+        guard ProcessInfo.processInfo.environment["SAMEWAVE_RUN_VOCAB_AUDIT"] == "1" else {
+            throw XCTSkip("Set SAMEWAVE_RUN_VOCAB_AUDIT=1 to run the empirical vocabulary audit.")
+        }
+
+        let modelsDir = EngineSettings.defaultModelsDirectoryURL
+        let parakeetFiles = ParakeetRecognizer.ModelFiles(
+            encoder: modelsDir.appending(path: ModelManifest.parakeetEncoderRelativePath),
+            decoder: modelsDir.appending(path: ModelManifest.parakeetDecoderRelativePath),
+            joiner: modelsDir.appending(path: ModelManifest.parakeetJoinerRelativePath),
+            tokens: modelsDir.appending(path: ModelManifest.parakeetTokensRelativePath)
+        )
+        let opusDir = modelsDir.appending(path: ModelManifest.opusMTDir)
+        let qwenURL = modelsDir.appending(path: ModelManifest.qwenFilename)
+
+        let fullVocab = SpeechVocabularySettings.normalized(
+            SpeechVocabularySettings.defaultPhrases + ["IAS", "SameWave"]
+        )
+
+        // --- 1. Parakeet-TDT Hotwords OFF vs ON ---
+        let tempDir = FileManager.default.temporaryDirectory.appending(path: "SameWaveVocabAudit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let asrScripts: [(label: String, text: String)] = [
+            ("Bestla+IAS+XPay", "We reviewed Bestla and IAS integration with XPay yesterday."),
+            ("Wallet+Scorecard+bootstrap", "Please check the Wallet and Scorecard before running bootstrap."),
+            ("FileItem+M365+OCM", "The FileItem sync for M365 Copilot and OneCopilotMobile is ready."),
+            ("Yujie+Kusto+Entra", "Yujie Liu queried Kusto and verified Entra permissions."),
+        ]
+
+        let parakeetOff = try ParakeetRecognizer(files: parakeetFiles, hotwords: [], hotwordsScore: 2.5, numThreads: 2)
+        let parakeetOn = try ParakeetRecognizer(files: parakeetFiles, hotwords: fullVocab, hotwordsScore: 2.5, numThreads: 2)
+
+        print("=== AUDIT 1: PARAKEET HOTWORDS (OFF vs ON @ 2.5, 43 terms) ===")
+        for (idx, item) in asrScripts.enumerated() {
+            let aiff = tempDir.appending(path: "s\(idx).aiff")
+            let wav = tempDir.appending(path: "s\(idx).wav")
+            try runProcess("/usr/bin/say", arguments: ["-v", "Samantha", "-r", "165", "-o", aiff.path, item.text])
+            try runProcess("/usr/bin/afconvert", arguments: ["-f", "WAVE", "-d", "LEF32@16000", "-c", "1", aiff.path, wav.path])
+            let samples = try loadMonoFloatSamples(url: wav)
+            let offText = await parakeetOff.transcribe(samples: samples)
+            let onText = await parakeetOn.transcribe(samples: samples)
+            print("[\(item.label)]")
+            print("  SCRIPT: \(item.text)")
+            print("  OFF   : \(offText)")
+            print("  ON    : \(onText)")
+            if item.label == "Bestla+IAS+XPay" {
+                XCTAssertTrue(onText.contains("Bestla"), "Expected Bestla boosted: \(onText)")
+                XCTAssertTrue(onText.contains("XPay"), "Expected XPay boosted: \(onText)")
+            } else if item.label == "Wallet+Scorecard+bootstrap" {
+                XCTAssertTrue(onText.contains("Wallet"), "Expected Wallet boosted: \(onText)")
+                XCTAssertTrue(onText.contains("Scorecard"), "Expected Scorecard boosted: \(onText)")
+            } else if item.label == "FileItem+M365+OCM" {
+                XCTAssertTrue(onText.contains("FileItem"), "Expected FileItem boosted: \(onText)")
+                XCTAssertTrue(onText.contains("M365 Copilot"), "Expected M365 Copilot boosted: \(onText)")
+            } else if item.label == "Yujie+Kusto+Entra" {
+                XCTAssertTrue(onText.contains("Yujie Liu"), "Expected Yujie Liu boosted: \(onText)")
+                XCTAssertTrue(onText.contains("Kusto"), "Expected Kusto boosted: \(onText)")
+                XCTAssertTrue(onText.contains("Entra"), "Expected Entra boosted: \(onText)")
+            }
+        }
+
+        // Verify everyday English ASR is completely uncorrupted with all 43 hotwords active.
+        let evAiff = tempDir.appending(path: "ev.aiff")
+        let evWav = tempDir.appending(path: "ev.wav")
+        let evScript = "Two weeks ago we ran extra tests to add a central service layer; I saw the team said ask us to pilot it."
+        try runProcess("/usr/bin/say", arguments: ["-v", "Samantha", "-r", "165", "-o", evAiff.path, evScript])
+        try runProcess("/usr/bin/afconvert", arguments: ["-f", "WAVE", "-d", "LEF32@16000", "-c", "1", evAiff.path, evWav.path])
+        let evSamples = try loadMonoFloatSamples(url: evWav)
+        let evOff = await parakeetOff.transcribe(samples: evSamples)
+        let evOn = await parakeetOn.transcribe(samples: evSamples)
+        XCTAssertEqual(evOn, evOff, "Hotwords must not bias everyday English ASR")
+
+        // --- 2. Opus-MT Draft (with live vocabulary protection) & 3. Qwen3.5-2B Matrix ---
+        let opus = try OpusMTTranslator(
+            modelDirectoryURL: opusDir,
+            targetToken: ">>cmn_Hans<<",
+            beamSize: 1,
+            numThreads: 2,
+            vocabulary: fullVocab
+        )
+        let llamaManager = LlamaServerManager()
+        let port = try await llamaManager.start(config: .init(
+            modelURL: qwenURL, nGPULayers: 99, contextSize: 4096, threads: 2, promptCache: false, startupTimeoutSeconds: 120
+        ))
+        defer { Task { await llamaManager.stop() } }
+
+        let client = LlamaCompletionClient(port: port, cachePrompt: false)
+        let qwenDefault = QwenIncrementalTranslator(backend: client, compact: false, vocabulary: fullVocab)
+        let qwenCompact = QwenIncrementalTranslator(backend: client, compact: true, vocabulary: fullVocab)
+
+        struct Case {
+            let id: String
+            let source: String
+            let prefixSource: String?
+            let expected: [String]
+        }
+
+        let matrix: [Case] = [
+            Case(id: "01_Wallet_Scorecard", source: "Before we ship, please verify the Wallet balance and check the Scorecard metrics.", prefixSource: "Before we ship, please verify", expected: ["Wallet", "Scorecard"]),
+            Case(id: "02_bootstrap", source: "The onboarding flow fails during bootstrap when the cache is cold.", prefixSource: "The onboarding flow fails", expected: ["bootstrap"]),
+            Case(id: "03_Bestla_IAS", source: "We migrated Bestla to use IAS tokens instead of legacy credentials.", prefixSource: "We migrated", expected: ["Bestla", "IAS"]),
+            Case(id: "04_FileItem_M365", source: "Every FileItem attachment should render cleanly inside M365 Copilot.", prefixSource: "Every", expected: ["FileItem", "M365 Copilot"]),
+            Case(id: "05_XPay_Kusto", source: "Our team checked XPay checkout errors in Kusto this morning.", prefixSource: "Our team checked", expected: ["XPay", "Kusto"]),
+            Case(id: "06_Entra_Yujie", source: "Yujie Liu will confirm the Entra policy change with security.", prefixSource: "Yujie Liu will confirm", expected: ["Yujie Liu", "Entra"]),
+            Case(id: "07_OCM_OneCopilot", source: "We enabled the new flag in OneCopilotMobile for the OCM pilot.", prefixSource: "We enabled the new flag", expected: ["OneCopilotMobile", "OCM"]),
+            Case(id: "08_Plurals_Inflections", source: "The team updated all Scorecards, FileItems, and Wallets while bootstrapping the cluster.", prefixSource: "The team updated", expected: ["Scorecard", "FileItem", "Wallet", "bootstrap"]),
+            Case(id: "09_Possessive", source: "Check Copilot's response and Wallet's status before release.", prefixSource: "Check", expected: ["Copilot", "Wallet"]),
+            Case(id: "10_CasingDrift_Acronyms", source: "We checked Ias logs and Xpay alerts in kusto with bestla and m365 copilot.", prefixSource: "We checked", expected: ["IAS", "XPay", "Kusto", "Bestla", "M365 Copilot"]),
+            Case(id: "11_ShortWallet", source: "Open Wallet and check Scorecard now.", prefixSource: nil, expected: ["Wallet", "Scorecard"]),
+            Case(id: "12_LowercaseBootstrap", source: "We need to bootstrap the new service using Entra and Kusto.", prefixSource: "We need to", expected: ["bootstrap", "Entra", "Kusto"]),
+            Case(id: "13_LowercaseWallet", source: "Please check the wallet and scorecard before running bootstrap.", prefixSource: "Please check", expected: ["Wallet", "Scorecard", "bootstrap"]),
+            Case(id: "14_SplitHyphen", source: "Please scan Bestla and X-Pay for File Items before Friday.", prefixSource: "Please scan", expected: ["Bestla", "XPay", "FileItem"]),
+        ]
+
+        print("=== AUDIT 2 & 3 (AFTER FIX): OPUS-MT vs QWEN (DEFAULT / COMPACT / CONTINUATION) ===")
+        var defHits = 0, defTotal = 0
+        var cmpHits = 0, cmpTotal = 0
+        var contHits = 0, contTotal = 0
+        var opusHits = 0, opusTotal = 0
+
+        for c in matrix {
+            let mappings = QwenIncrementalTranslator.relevantGlossaryMappings(for: c.source, vocabulary: fullVocab)
+            let opusOut = try await opus.translate(c.source)
+            let defOut = try await qwenDefault.translate(c.source, context: [])
+            let cmpOut = try await qwenCompact.translate(c.source, context: [])
+            var contOut = ""
+            var usedPrefix = ""
+            if let ps = c.prefixSource {
+                let firstHalf = try await qwenDefault.continueTranslation(source: ps, targetPrefix: "", context: [], partial: true)
+                usedPrefix = firstHalf.trimmingCharacters(in: CharacterSet(charactersIn: "。，！？.,!? "))
+                contOut = try await qwenDefault.continueTranslation(source: c.source, targetPrefix: usedPrefix, context: [], partial: false)
+                XCTAssertTrue(contOut.hasPrefix(usedPrefix), "Assistant Prefill must lock prefix '\(usedPrefix)': \(contOut)")
+            }
+
+            let opusMiss = c.expected.filter { !opusOut.contains($0) }
+            let defMiss = c.expected.filter { !defOut.contains($0) }
+            let cmpMiss = c.expected.filter { !cmpOut.contains($0) }
+            let contMiss = c.prefixSource != nil ? c.expected.filter { !contOut.contains($0) } : []
+
+            opusTotal += c.expected.count; opusHits += c.expected.count - opusMiss.count
+            defTotal += c.expected.count; defHits += c.expected.count - defMiss.count
+            cmpTotal += c.expected.count; cmpHits += c.expected.count - cmpMiss.count
+            if c.prefixSource != nil {
+                contTotal += c.expected.count; contHits += c.expected.count - contMiss.count
+            }
+
+            print("[\(c.id)] mappings=\(mappings)")
+            print("  OPUS (miss \(opusMiss)): \(opusOut)")
+            print("  DEF  (miss \(defMiss)): \(defOut)")
+            print("  CMP  (miss \(cmpMiss)): \(cmpOut)")
+            if c.prefixSource != nil {
+                print("  CONT [pfx='\(usedPrefix)'] (miss \(contMiss)): \(contOut)")
+            }
+            XCTAssertFalse(opusOut.contains("QX0"), "Opus-MT must never leak placeholder tokens: \(opusOut)")
+            XCTAssertFalse(defOut.contains("\u{300C}"), "Qwen output must not leak glossary brackets: \(defOut)")
+        }
+
+        // Negative regression: everyday English translates naturally with zero false term injections.
+        let everydayZH = try await qwenDefault.translate(evScript, context: [])
+        XCTAssertTrue(TranscriptText.containsChinese(everydayZH))
+        for forbidden in ["AAD", "ADO", "RAI", "SAW", "CELA", "MSAI", "Kusto", "Entra", "Copilot", "IAS"] {
+            XCTAssertFalse(everydayZH.contains(forbidden), "Everyday translation injected \(forbidden): \(everydayZH)")
+        }
+
+        print("SUMMARY (AFTER): OPUS=\(opusHits)/\(opusTotal) DEF=\(defHits)/\(defTotal) CMP=\(cmpHits)/\(cmpTotal) CONT=\(contHits)/\(contTotal)")
+        print("EVERYDAY ZH: \(everydayZH)")
+        XCTAssertEqual(defHits, defTotal, "Expected 100% verbatim preservation in Default Qwen mode")
+        XCTAssertEqual(cmpHits, cmpTotal, "Expected 100% verbatim preservation in Power Saving Qwen mode")
+        XCTAssertEqual(contHits, contTotal, "Expected 100% verbatim preservation in Continuation Qwen mode")
+        XCTAssertGreaterThanOrEqual(opusHits, opusTotal - 2, "Expected near-100% preservation in Opus-MT draft mode")
+        await llamaManager.stop()
     }
 
     private func runProcess(_ path: String, arguments: [String]) throws {

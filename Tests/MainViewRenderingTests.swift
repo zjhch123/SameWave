@@ -459,8 +459,8 @@ final class MainViewRenderingTests: XCTestCase {
             let labels: [String]
             switch tab {
             case .general: labels = ["General", "App Language", "Follow System", "Done"]
-            case .subtitles: labels = ["Subtitles", "Translate to Chinese", "Speaker Labels", "Done"]
-            case .models: labels = ["Models", "Local Models", "Models Folder", "Done"]
+            case .subtitles: labels = ["Subtitles", "Live Preview", "Floating Subtitle Appearance", "Done"]
+            case .models: labels = ["Models", "Local Models", "Manual Download", "Done"]
             case .ai: labels = ["Settings", "Services", "Vocabulary", "Test Connection", "Done"]
             case .vocabulary: labels = ["Extract from Markdown", "Choose Markdown", "Add Terms", "Done"]
             case .insights: labels = ["Default Insights", "Add Insight", "Done"]
@@ -897,6 +897,292 @@ final class MainViewRenderingTests: XCTestCase {
         try await render(InsightResultCard(meetingID: record.id, configuration: configuration, snapshots: record.insightSnapshots)
             .defaultAppStorage(defaults), size: NSSize(width: 240, height: 340), name: "phase2-points-expanded",
             expectedLabels: [point])
+    }
+
+    func testVisualAuditLightAndDark() async throws {
+        let auditDir: URL? = ProcessInfo.processInfo.environment["SAMEWAVE_DUMP_UI_AUDIT"] == "1"
+            ? URL(fileURLWithPath: "/tmp/samewave-ui-audit", isDirectory: true)
+            : nil
+        if let auditDir {
+            try FileManager.default.createDirectory(at: auditDir, withIntermediateDirectories: true)
+        }
+
+        let defaults = Phase2Fixture.defaults(self)
+        defaults.set(true, forKey: "inspectorOpen")
+        defaults.set(300.0, forKey: "inspectorWidth")
+
+        let aiSettings = AISettings(defaults: defaults)
+        aiSettings.isEnabled = true
+        let engineSettings = EngineSettings(defaults: defaults)
+        engineSettings.translateToChinese = true
+        engineSettings.overlayLayout = .stacked
+        engineSettings.overlayOpacity = 0.78
+        engineSettings.overlayShowEnglish = true
+        engineSettings.overlayShowSpeakerLabels = true
+
+        let history = try Phase2Fixture.history()
+        let vocabSettings = SpeechVocabularySettings(defaults: defaults)
+        let coordinator = CaptureCoordinator(
+            speechVocabularySettings: vocabSettings,
+            engineSettings: engineSettings,
+            defaults: defaults
+        )
+        coordinator.history = history
+        coordinator.insights = InsightEngine(settings: aiSettings, history: history)
+
+        let floating = FloatingSubtitlePanelController(
+            coordinator: coordinator,
+            settings: engineSettings,
+            onShowMainWindow: {}
+        )
+        let navigation = Phase2Fixture.settingsNavigation(aiSettings, defaults: defaults)
+        navigation.engineSettings.translateToChinese = true
+        navigation.engineSettings.overlayOpacity = 0.78
+
+        // 1. Seed a rich ended meeting (History) + a Draft meeting (Preparation) + a live paused meeting
+        let ended = MeetingRecord(
+            startedAt: Date().addingTimeInterval(-3_600),
+            endedAt: Date().addingTimeInterval(-1_850),
+            translateToChinese: true,
+            lineCount: 3,
+            status: .ended,
+            aiTitle: "Q4 XPay & Wallet Rollout Readiness",
+            refinedAt: Date().addingTimeInterval(-1_700),
+            lines: [
+                TranscriptLine(
+                    speaker: .remote(label: "S1"),
+                    sourceText: "We verified the XPay rollout metrics and Wallet balance alerts in Kusto.",
+                    targetText: "我们已在 Kusto 中验证了 XPay 发布指标和 Wallet 余额告警。",
+                    spokenAt: Date().addingTimeInterval(-3_550),
+                    orderIndex: 0, sectionId: 0, segmentId: 0, startOffsetSec: 0, endOffsetSec: 4,
+                    refinedSource: "We verified the XPay rollout metrics and Wallet balance alerts in Kusto.",
+                    refinedTarget: "我们已在 Kusto 中核实了 XPay 发布指标与 Wallet 余额告警。"
+                ),
+                TranscriptLine(
+                    speaker: .mine,
+                    sourceText: "Sounds great. Let's check Scorecard before running bootstrap on Friday.",
+                    targetText: "太好了，我们在周五运行 bootstrap 之前再核对一下 Scorecard。",
+                    spokenAt: Date().addingTimeInterval(-3_500),
+                    orderIndex: 1, sectionId: 1, segmentId: 1, startOffsetSec: 6, endOffsetSec: 10,
+                    refinedSource: "Sounds great. Let's check Scorecard before running bootstrap on Friday.",
+                    refinedTarget: "太好了。周五执行 bootstrap 之前，我们先复核 Scorecard。"
+                ),
+                TranscriptLine(
+                    speaker: .remote(label: "S2"),
+                    sourceText: "Yujie Liu confirmed Entra policies for M365 Copilot are already approved.",
+                    targetText: "Yujie Liu 确认 M365 Copilot 的 Entra 策略已经获批。",
+                    spokenAt: Date().addingTimeInterval(-3_440),
+                    orderIndex: 2, sectionId: 2, segmentId: 2, startOffsetSec: 12, endOffsetSec: 16
+                ),
+            ]
+        )
+        history.context.insert(ended)
+        let summaryVal = InsightSnapshotValue(
+            id: UUID(),
+            input: Phase2Fixture.input(record: ended, configuration: .summary, kind: .summary),
+            completedAt: .now,
+            result: InsightResult(
+                conclusion: "XPay and Wallet rollout passed Kusto checks; Scorecard review set before Friday bootstrap.",
+                points: [],
+                summary: MeetingSummary(
+                    topics: ["XPay rollout metrics & Wallet alerts", "M365 Copilot Entra policy approval"],
+                    decisions: ["Proceed with Friday bootstrap pending Scorecard review"],
+                    actionItems: ["You: Verify Scorecard before Friday", "Yujie Liu: Monitor Entra policy sync"],
+                    openQuestions: ["Confirm cold-cache latency threshold for Bestla"],
+                    suggestions: ["Share Kusto dashboard link in channel"]
+                )
+            )
+        )
+        try history.appendInsight(summaryVal)
+
+        let draft = try history.createDraft(translateToChinese: true, insightTemplates: [
+            InsightTemplate(title: "Risks & Decisions", prompt: "List risks and decisions", automaticallyUpdates: true, scope: .cumulative),
+        ])
+        draft.userTitle = "Weekly Architecture Sync"
+        try history.attach([
+            VocabularySourceDocument(fileName: "xpay-rollout-plan.md", content: "# XPay Rollout\nWallet and Scorecard checklist."),
+            VocabularySourceDocument(fileName: "bestla-architecture.md", content: "# Bestla\nIAS integration notes."),
+        ], to: draft)
+        try history.replaceVocabulary(["Bestla", "IAS", "XPay", "Wallet", "Scorecard", "bootstrap", "M365 Copilot", "Entra", "Kusto"], in: draft)
+
+        // Populate live captions with multi-speaker committed + tentative spans
+        var s0 = Section(id: 0, speaker: .remote(label: "S1"))
+        s0.segmentID = 0; s0.startOffsetSec = 0; s0.endOffsetSec = 3.5; s0.startedAt = Date().addingTimeInterval(-45)
+        s0.committedSource = ["Welcome everyone. We verified the XPay checkout flow and Wallet balance metrics in Kusto."]
+        s0.committedTarget = "欢迎大家。我们已在 Kusto 中验证了 XPay 结账流程和 Wallet 余额指标。"
+        s0.targetText = s0.committedTarget; s0.contentState = .sealed; s0.translationState = .done
+
+        var s1 = Section(id: 1, speaker: .mine)
+        s1.segmentID = 1; s1.startOffsetSec = 5.2; s1.endOffsetSec = 9.0; s1.startedAt = Date().addingTimeInterval(-25)
+        s1.committedSource = ["Awesome. Before we trigger bootstrap on Friday, can we review the Scorecard with Yujie Liu?"]
+        s1.committedTarget = "太好了。在周五触发 bootstrap 之前，我们能和 Yujie Liu 一起核对 Scorecard 吗？"
+        s1.targetText = s1.committedTarget; s1.contentState = .sealed; s1.translationState = .done
+
+        var s2 = Section(id: 2, speaker: .remote(label: "S2"))
+        s2.segmentID = 2; s2.startOffsetSec = 10.8; s2.endOffsetSec = 14.0; s2.startedAt = Date().addingTimeInterval(-5)
+        s2.committedSource = ["Yes, FileItem sync in M365 Copilot is green and"]
+        s2.interimSource = "Entra policies are ready."
+        s2.committedTarget = "是的，M365 Copilot 中的 FileItem 同步已正常"
+        s2.pendingTarget = "，Entra 策略也已就绪。"
+        s2.targetText = s2.committedTarget + s2.pendingTarget; s2.contentState = .open; s2.translationState = .translating
+
+        let liveRecord = MeetingRecord(
+            startedAt: Date().addingTimeInterval(-320),
+            endedAt: Date(),
+            translateToChinese: true,
+            lineCount: 3,
+            status: .paused,
+            aiTitle: "Live Design Review",
+            lines: [
+                TranscriptLine(speaker: s0.speaker, sourceText: s0.sourceText, targetText: s0.targetText, spokenAt: s0.startedAt, orderIndex: 0, sectionId: 0, segmentId: 0, startOffsetSec: 0, endOffsetSec: 3.5),
+                TranscriptLine(speaker: s1.speaker, sourceText: s1.sourceText, targetText: s1.targetText, spokenAt: s1.startedAt, orderIndex: 1, sectionId: 1, segmentId: 1, startOffsetSec: 5.2, endOffsetSec: 9.0),
+                TranscriptLine(speaker: s2.speaker, sourceText: s2.sourceText, targetText: s2.targetText, spokenAt: s2.startedAt, orderIndex: 2, sectionId: 2, segmentId: 2, startOffsetSec: 10.8, endOffsetSec: 14.0),
+            ]
+        )
+        let liveDef = InsightDefinition(title: "Live Action Items", prompt: "Capture action items", automaticallyUpdates: true, scope: .cumulative)
+        liveDef.record = liveRecord
+        history.context.insert(liveRecord)
+        history.context.insert(liveDef)
+        try history.save()
+        try history.appendInsight(InsightSnapshotValue(
+            id: UUID(),
+            input: Phase2Fixture.input(record: liveRecord, configuration: liveDef.configuration, kind: .automatic),
+            completedAt: .now,
+            result: InsightResult(
+                conclusion: "Kusto metrics and FileItem sync are green; confirm Scorecard with Yujie Liu before Friday bootstrap.",
+                points: ["Verify Scorecard with Yujie Liu before Friday", "Monitor Entra policy rollout in M365 Copilot"]
+            )
+        ))
+
+        func dumpAudit<V: View>(_ view: V, size: NSSize, filename: String, appearance: NSAppearance.Name) async throws {
+            let nsApp = NSAppearance(named: appearance)
+            let scheme: ColorScheme = appearance == .darkAqua ? .dark : .light
+            let host = NSHostingView(rootView: view
+                .environment(\.colorScheme, scheme)
+                .frame(width: size.width, height: size.height, alignment: .topLeading))
+            host.sizingOptions = []
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = nsApp
+            window.contentView = host
+            defer { window.close() }
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(60))
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            XCTAssertEqual(bitmap.pixelsWide > 0, true)
+            if let auditDir, let png = bitmap.representation(using: .png, properties: [:]) {
+                try png.write(to: auditDir.appending(path: filename))
+            }
+        }
+
+        // Main Window views in Light & Dark
+        let mainSize = NSSize(width: 1220, height: 760)
+        for (tag, appName) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            // Live captions workspace
+            await coordinator.loadSession(liveRecord)
+            coordinator.store.upsert(s0); coordinator.store.upsert(s1); coordinator.store.upsert(s2)
+            let mainView = MainView(coordinator: coordinator)
+                .modelContainer(history.container)
+                .environment(aiSettings)
+                .environment(floating)
+                .environment(navigation)
+                .defaultAppStorage(defaults)
+            try await dumpAudit(mainView, size: mainSize, filename: "main-live-\(tag).png", appearance: appName)
+
+            // History view
+            await coordinator.openHistory(ended)
+            try await dumpAudit(mainView, size: mainSize, filename: "main-history-\(tag).png", appearance: appName)
+
+            // Preparation view
+            await coordinator.loadSession(draft)
+            try await dumpAudit(mainView, size: mainSize, filename: "main-preparation-\(tag).png", appearance: appName)
+
+            // Settings: Subtitles tab (with Live Preview) & Models tab
+            navigation.selectedTab = .subtitles
+            try await dumpAudit(
+                SettingsView().environment(navigation).environment(floating),
+                size: NSSize(width: 600, height: 540),
+                filename: "settings-subtitles-\(tag).png",
+                appearance: appName
+            )
+            navigation.selectedTab = .models
+            try await dumpAudit(
+                SettingsView().environment(navigation).environment(floating),
+                size: NSSize(width: 600, height: 540),
+                filename: "settings-models-\(tag).png",
+                appearance: appName
+            )
+        }
+
+        // Floating Subtitle Window states (over realistic bright slide & dark backdrop)
+        await coordinator.loadSession(liveRecord)
+        coordinator.store.upsert(s0); coordinator.store.upsert(s1); coordinator.store.upsert(s2)
+        let floatSize = NSSize(width: 820, height: 260)
+
+        engineSettings.overlayLayout = .stacked
+        engineSettings.overlayClickThrough = false
+        engineSettings.overlayOpacity = 0.80
+        try await dumpAudit(
+            ZStack {
+                Color(red: 0.94, green: 0.95, blue: 0.97)
+                FloatingSubtitleView(
+                    coordinator: coordinator, settings: engineSettings,
+                    onApplyWindowBehavior: {}, onLockClickThrough: {}, onReturnToMainWindow: {}, onClose: {}
+                ).padding(16)
+            },
+            size: floatSize, filename: "floating-stacked-over-light.png", appearance: .darkAqua
+        )
+
+        engineSettings.overlayLayout = .sideBySide
+        try await dumpAudit(
+            ZStack {
+                Color(red: 0.12, green: 0.14, blue: 0.18)
+                FloatingSubtitleView(
+                    coordinator: coordinator, settings: engineSettings,
+                    onApplyWindowBehavior: {}, onLockClickThrough: {}, onReturnToMainWindow: {}, onClose: {}
+                ).padding(16)
+            },
+            size: floatSize, filename: "floating-sidebyside-over-dark.png", appearance: .darkAqua
+        )
+
+        engineSettings.overlayLayout = .stacked
+        try await dumpAudit(
+            ZStack {
+                Color(red: 0.15, green: 0.18, blue: 0.24)
+                FloatingSubtitleView(
+                    coordinator: coordinator, settings: engineSettings,
+                    onApplyWindowBehavior: {}, onLockClickThrough: {}, onReturnToMainWindow: {}, onClose: {},
+                    previewHoverChrome: true
+                ).padding(16)
+            },
+            size: floatSize, filename: "floating-hover-controls.png", appearance: .darkAqua
+        )
+
+        try await dumpAudit(
+            FloatingAppearancePopover(settings: engineSettings, translationEnabled: true, onApplyWindowBehavior: {})
+                .background(Color(nsColor: .windowBackgroundColor)),
+            size: NSSize(width: 292, height: 390), filename: "floating-appearance-popover-dark.png", appearance: .darkAqua
+        )
+        try await dumpAudit(
+            FloatingAppearancePopover(settings: engineSettings, translationEnabled: true, onApplyWindowBehavior: {})
+                .background(Color(nsColor: .windowBackgroundColor)),
+            size: NSSize(width: 292, height: 390), filename: "floating-appearance-popover-light.png", appearance: .aqua
+        )
+
+        engineSettings.overlayClickThrough = true
+        try await dumpAudit(
+            ZStack {
+                Color(red: 0.95, green: 0.95, blue: 0.96)
+                FloatingSubtitleView(
+                    coordinator: coordinator, settings: engineSettings,
+                    onApplyWindowBehavior: {}, onLockClickThrough: {}, onReturnToMainWindow: {}, onClose: {}
+                ).padding(16)
+            },
+            size: floatSize, filename: "floating-locked.png", appearance: .darkAqua
+        )
     }
 
     private func render<V: View>(_ view: V, size: NSSize, name: String,

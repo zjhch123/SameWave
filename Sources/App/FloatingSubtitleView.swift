@@ -1,4 +1,65 @@
+import AppKit
 import SwiftUI
+
+/// Native dark-glass backdrop for the floating subtitle panel and its live preview.
+struct FloatingGlassBackdrop: View {
+    let opacity: Double
+    var cornerRadius: CGFloat = 18
+    var isLocked: Bool = false
+
+    private var clampedOpacity: Double { min(1.0, max(0.0, opacity)) }
+    private var showsSurface: Bool { clampedOpacity > 0.01 }
+
+    var body: some View {
+        ZStack {
+            if showsSurface {
+                FloatingVisualEffectView()
+                    .opacity(min(1.0, clampedOpacity * 1.35))
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.082, green: 0.098, blue: 0.137).opacity(clampedOpacity * 0.94),
+                                Color(red: 0.055, green: 0.067, blue: 0.098).opacity(clampedOpacity * 0.98),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity((isLocked ? 0.14 : 0.26) * min(1.0, clampedOpacity * 1.4)),
+                                Color.white.opacity((isLocked ? 0.05 : 0.10) * min(1.0, clampedOpacity * 1.4)),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1
+                    )
+            }
+        }
+    }
+}
+
+private struct FloatingVisualEffectView: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.appearance = NSAppearance(named: .darkAqua)
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.appearance = NSAppearance(named: .darkAqua)
+    }
+}
 
 struct FloatingSubtitleView: View {
     let coordinator: CaptureCoordinator
@@ -7,6 +68,7 @@ struct FloatingSubtitleView: View {
     let onLockClickThrough: () -> Void
     let onReturnToMainWindow: () -> Void
     let onClose: () -> Void
+    var previewHoverChrome: Bool = false
 
     @State private var isHovering = false
     @State private var showingAppearance = false
@@ -53,30 +115,59 @@ struct FloatingSubtitleView: View {
         !translationEnabled || settings.overlayShowEnglish
     }
 
+    private var showsChrome: Bool {
+        !settings.overlayClickThrough && (previewHoverChrome || isHovering || showingAppearance || !coordinator.isRunning)
+    }
+
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color(red: 0.078, green: 0.102, blue: 0.149).opacity(settings.overlayOpacity))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(Color.white.opacity(settings.overlayClickThrough ? 0.08 : 0.16), lineWidth: 1)
-                )
+        ZStack(alignment: .top) {
+            FloatingGlassBackdrop(
+                opacity: settings.overlayOpacity,
+                cornerRadius: 18,
+                isLocked: settings.overlayClickThrough
+            )
 
             subtitleContent
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-                .padding(.bottom, 14)
+                .padding(.horizontal, 22)
+                .padding(.top, showsChrome ? 46 : (settings.overlayClickThrough ? 36 : 16))
+                .padding(.bottom, 16)
 
             if settings.overlayClickThrough {
-                Text("Locked · Unlock in menu bar or ⌘⇧L")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.55))
+                HStack {
+                    if coordinator.isRunning {
+                        idleLiveIndicator
+                    }
+                    Spacer()
+                    HStack(spacing: 5) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text("Locked · ⌘⇧L")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.white.opacity(0.84))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(Color.black.opacity(0.48))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
+                    )
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 9)
+            } else if showsChrome {
+                topControlBar
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-            } else if isHovering || showingAppearance || !coordinator.isRunning {
-                controlBar
-                    .padding(10)
-                    .transition(.opacity)
+                    .padding(.top, 10)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            } else if coordinator.isRunning {
+                HStack {
+                    idleLiveIndicator
+                    Spacer()
+                }
+                .padding(.leading, 10)
+                .padding(.top, 10)
+                .transition(.opacity)
             }
 
             if !followsLatest && !visibleParagraphs.isEmpty && !settings.overlayClickThrough {
@@ -90,22 +181,40 @@ struct FloatingSubtitleView: View {
                         } label: {
                             Label("Latest", systemImage: "arrow.down")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Color(red: 0.078, green: 0.102, blue: 0.149))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Capsule().fill(Color(red: 0.957, green: 0.706, blue: 0.251)))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(
+                                    Capsule()
+                                        .fill(Color(red: 0.14, green: 0.17, blue: 0.24).opacity(0.88))
+                                        .overlay(
+                                            Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
+                                        )
+                                )
+                                .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
                         }
                         .buttonStyle(.plain)
-                        .padding(12)
+                        .padding(14)
                     }
                 }
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
         }
         .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.15)) {
+            withAnimation(.easeInOut(duration: 0.16)) {
                 isHovering = hovering
             }
         }
+        .onChange(of: settings.overlayOpacity) { _, _ in
+            onApplyWindowBehavior()
+        }
+    }
+
+    private var idleLiveIndicator: some View {
+        Circle()
+            .fill(coordinator.isPaused ? Color(red: 0.980, green: 0.733, blue: 0.282) : Color(red: 0.96, green: 0.32, blue: 0.34))
+            .frame(width: 6, height: 6)
+            .shadow(color: (coordinator.isPaused ? Color.orange : Color.red).opacity(0.6), radius: 4)
     }
 
     @ViewBuilder
@@ -120,14 +229,15 @@ struct FloatingSubtitleView: View {
                         : String(localized: "Start a meeting to see live subtitles. Drag anywhere to move.")
                 )
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.75))
+                .foregroundStyle(Color.white.opacity(0.78))
+                .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
                 .multilineTextAlignment(.center)
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 11) {
                     Spacer(minLength: 0)
                     ForEach(Array(paragraphs.enumerated()), id: \.element.id) { index, item in
                         FloatingParagraphRow(
@@ -136,10 +246,11 @@ struct FloatingSubtitleView: View {
                             isPast: index < paragraphs.count - 1,
                             translationEnabled: translationEnabled,
                             showEnglish: effectiveShowEnglish,
-                            showSpeakerBadges: settings.speakerLabelsEnabled || item.paragraph.speaker.isMine,
+                            showSpeakerBadges: settings.overlayShowSpeakerLabels,
                             layout: settings.overlayLayout,
                             chineseFontSize: settings.overlayChineseFontSize,
-                            englishFontSize: settings.overlayEnglishFontSize
+                            englishFontSize: settings.overlayEnglishFontSize,
+                            lowOpacityBackdrop: settings.overlayOpacity < 0.25
                         )
                     }
                 }
@@ -165,83 +276,158 @@ struct FloatingSubtitleView: View {
         }
     }
 
-    private var controlBar: some View {
+    private var topControlBar: some View {
         HStack(spacing: 6) {
-            if coordinator.audioSource.includesMicrophone {
-                overlayIconButton(
-                    coordinator.captionMyMic ? "mic.fill" : "mic.slash.fill",
-                    help: coordinator.captionMyMic ? String(localized: "Mute Microphone") : String(localized: "Unmute Microphone"),
-                    highlighted: coordinator.captionMyMic
-                ) {
-                    Task { await coordinator.setCaptionMyMic(!coordinator.captionMyMic) }
-                }
-                .disabled(coordinator.isTransitioning)
-            }
-
-            if coordinator.isRunning {
-                overlayIconButton(
-                    coordinator.isPaused ? "play.fill" : "pause.fill",
-                    help: coordinator.isPaused ? String(localized: "Resume") : String(localized: "Pause")
-                ) {
-                    Task {
-                        if coordinator.isPaused { await coordinator.resume() }
-                        else { await coordinator.pause() }
+            // Left: live status + timer or source badge
+            HStack(spacing: 6) {
+                if coordinator.isRunning {
+                    idleLiveIndicator
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        let seconds = max(0, Int(coordinator.elapsedSeconds))
+                        Text(String(format: "%02d:%02d:%02d", seconds / 3_600,
+                                    (seconds % 3_600) / 60, seconds % 60))
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Color.white.opacity(0.88))
                     }
+                    if coordinator.isPaused {
+                        Text("Paused")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.980, green: 0.733, blue: 0.282))
+                    }
+                } else {
+                    Image(systemName: audioSourceSymbol)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                    Text(coordinator.audioSource.localizedLabel)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.80))
+                        .lineLimit(1)
                 }
-                .disabled(!coordinator.sessionState.acceptsCaptureControls)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                Capsule()
+                    .fill(Color.black.opacity(0.42))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
+            )
 
-                overlayIconButton("stop.fill", help: String(localized: "End Meeting")) {
-                    Task { await coordinator.stop() }
+            Spacer(minLength: 8)
+
+            // Right: layout toggle + appearance + lock + session controls
+            HStack(spacing: 4) {
+                if translationEnabled {
+                    layoutTogglePill
+                    barDivider
                 }
-                .disabled(coordinator.isTransitioning)
-            } else {
-                overlayIconButton("play.fill", help: String(localized: "Start Meeting"), highlighted: true) {
-                    Task { await coordinator.startGlobal() }
+
+                overlayIconButton("slider.horizontal.3", help: String(localized: "Subtitle Appearance")) {
+                    showingAppearance.toggle()
                 }
-                .disabled(coordinator.isTransitioning)
-            }
+                .popover(isPresented: $showingAppearance, arrowEdge: .bottom) {
+                    FloatingAppearancePopover(
+                        settings: settings,
+                        translationEnabled: translationEnabled,
+                        onApplyWindowBehavior: onApplyWindowBehavior
+                    )
+                }
 
-            overlayIconButton("textformat.size", help: String(localized: "Subtitle Appearance")) {
-                showingAppearance.toggle()
-            }
-            .popover(isPresented: $showingAppearance, arrowEdge: .bottom) {
-                appearancePopover
-            }
+                overlayIconButton("lock.fill", help: String(localized: "Lock Click-Through (⌘⇧L to Unlock)")) {
+                    onLockClickThrough()
+                }
 
-            overlayIconButton("lock.fill", help: String(localized: "Lock Click-Through (⌘⇧L to Unlock)")) {
-                onLockClickThrough()
-            }
+                barDivider
 
-            overlayIconButton("macwindow", help: String(localized: "Show Main Window")) {
-                onReturnToMainWindow()
-            }
+                if coordinator.audioSource.includesMicrophone {
+                    overlayIconButton(
+                        coordinator.captionMyMic ? "mic.fill" : "mic.slash.fill",
+                        help: coordinator.captionMyMic ? String(localized: "Mute Microphone") : String(localized: "Unmute Microphone"),
+                        tint: coordinator.captionMyMic ? Color(red: 0.380, green: 0.714, blue: 1.0) : nil
+                    ) {
+                        Task { await coordinator.setCaptionMyMic(!coordinator.captionMyMic) }
+                    }
+                    .disabled(coordinator.isTransitioning)
+                }
 
-            overlayIconButton("xmark", help: String(localized: "Close Floating Subtitles")) {
-                onClose()
+                if coordinator.isRunning {
+                    overlayIconButton(
+                        coordinator.isPaused ? "play.fill" : "pause.fill",
+                        help: coordinator.isPaused ? String(localized: "Resume") : String(localized: "Pause")
+                    ) {
+                        Task {
+                            if coordinator.isPaused { await coordinator.resume() }
+                            else { await coordinator.pause() }
+                        }
+                    }
+                    .disabled(!coordinator.sessionState.acceptsCaptureControls)
+
+                    overlayIconButton(
+                        "stop.fill",
+                        help: String(localized: "End Meeting"),
+                        tint: Color(red: 1.0, green: 0.42, blue: 0.42)
+                    ) {
+                        Task { await coordinator.stop() }
+                    }
+                    .disabled(coordinator.isTransitioning)
+                } else {
+                    overlayIconButton(
+                        "play.fill",
+                        help: String(localized: "Start Meeting"),
+                        prominent: true
+                    ) {
+                        Task { await coordinator.startGlobal() }
+                    }
+                    .disabled(coordinator.isTransitioning)
+                }
+
+                barDivider
+
+                overlayIconButton("macwindow", help: String(localized: "Show Main Window")) {
+                    onReturnToMainWindow()
+                }
+
+                overlayIconButton("xmark", help: String(localized: "Close Floating Subtitles")) {
+                    onClose()
+                }
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(
+                Capsule()
+                    .fill(Color.black.opacity(0.48))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
+            )
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Capsule().fill(Color.black.opacity(0.45)))
     }
 
-    private func overlayIconButton(
-        _ systemName: String,
-        help: String,
-        highlighted: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
+    private var audioSourceSymbol: String {
+        switch coordinator.audioSource {
+        case .system: "speaker.wave.2.fill"
+        case .microphone: "mic.fill"
+        case .both: "waveform.badge.mic"
+        }
+    }
+
+    private var layoutTogglePill: some View {
+        HStack(spacing: 2) {
+            layoutSegmentButton(.stacked, systemName: "rectangle.grid.1x2", help: OverlayLayout.stacked.localizedLabel)
+            layoutSegmentButton(.sideBySide, systemName: "rectangle.split.2x1", help: OverlayLayout.sideBySide.localizedLabel)
+        }
+        .padding(2)
+        .background(Capsule().fill(Color.white.opacity(0.10)))
+    }
+
+    private func layoutSegmentButton(_ layout: OverlayLayout, systemName: String, help: String) -> some View {
+        let active = settings.overlayLayout == layout
+        return Button {
+            settings.overlayLayout = layout
+        } label: {
             Image(systemName: systemName)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(highlighted ? Color(red: 0.078, green: 0.102, blue: 0.149) : Color.white)
-                .frame(width: 26, height: 26)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(active ? Color.white : Color.white.opacity(0.55))
+                .frame(width: 22, height: 20)
                 .background(
-                    Circle().fill(
-                        highlighted
-                            ? Color(red: 0.957, green: 0.706, blue: 0.251)
-                            : Color.white.opacity(0.14)
-                    )
+                    Capsule().fill(active ? Color.white.opacity(0.22) : Color.clear)
                 )
         }
         .buttonStyle(.plain)
@@ -249,55 +435,139 @@ struct FloatingSubtitleView: View {
         .accessibilityLabel(help)
     }
 
-    private var appearancePopover: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Floating Subtitles")
-                .font(.headline)
+    private var barDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.16))
+            .frame(width: 1, height: 14)
+            .padding(.horizontal, 2)
+    }
 
-            Picker("Layout", selection: $settings.overlayLayout) {
-                ForEach(OverlayLayout.allCases) { layout in
-                    Text(layout.localizedLabel).tag(layout)
-                }
+    private func overlayIconButton(
+        _ systemName: String,
+        help: String,
+        prominent: Bool = false,
+        tint: Color? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(prominent ? Color.white : (tint ?? Color.white.opacity(0.90)))
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle().fill(
+                        prominent
+                            ? Color(red: 0.145, green: 0.529, blue: 0.980)
+                            : Color.white.opacity(0.11)
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+struct FloatingAppearancePopover: View {
+    @Bindable var settings: EngineSettings
+    let translationEnabled: Bool
+    let onApplyWindowBehavior: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("Floating Subtitles", systemImage: "captions.bubble.fill")
+                    .font(.headline)
+                Spacer()
             }
-            .pickerStyle(.segmented)
-
-            Toggle("Show English", isOn: $settings.overlayShowEnglish)
-                .disabled(!translationEnabled)
-
-            Toggle("Show on All Spaces", isOn: $settings.overlayAllSpaces)
-                .onChange(of: settings.overlayAllSpaces) { _, _ in onApplyWindowBehavior() }
 
             if translationEnabled {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Chinese Font Size")
-                        Spacer()
-                        Text("\(Int(settings.overlayChineseFontSize)) pt").monospacedDigit()
+                Picker("Layout", selection: $settings.overlayLayout) {
+                    ForEach(OverlayLayout.allCases) { layout in
+                        Text(layout.localizedLabel).tag(layout)
                     }
-                    Slider(value: $settings.overlayChineseFontSize, in: 14...40, step: 1)
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("English Font Size")
-                    Spacer()
-                    Text("\(Int(settings.overlayEnglishFontSize)) pt").monospacedDigit()
+            VStack(alignment: .leading, spacing: 10) {
+                if translationEnabled {
+                    sliderRow(
+                        title: String(localized: "Chinese Font Size"),
+                        valueText: "\(Int(settings.overlayChineseFontSize)) pt",
+                        value: $settings.overlayChineseFontSize,
+                        range: 14...40,
+                        step: 1
+                    )
                 }
-                Slider(value: $settings.overlayEnglishFontSize, in: 11...32, step: 1)
+
+                sliderRow(
+                    title: String(localized: "English Font Size"),
+                    valueText: "\(Int(settings.overlayEnglishFontSize)) pt",
+                    value: $settings.overlayEnglishFontSize,
+                    range: 11...32,
+                    step: 1
+                )
+
+                sliderRow(
+                    title: String(localized: "Background Opacity"),
+                    valueText: "\(Int((settings.overlayOpacity * 100).rounded()))%",
+                    value: $settings.overlayOpacity,
+                    range: 0.0...1.0,
+                    step: 0.05
+                )
+                .onChange(of: settings.overlayOpacity) { _, _ in onApplyWindowBehavior() }
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Background Opacity")
-                    Spacer()
-                    Text("\(Int((settings.overlayOpacity * 100).rounded()))%").monospacedDigit()
+            Divider()
+
+            VStack(alignment: .leading, spacing: 10) {
+                if translationEnabled {
+                    toggleRow(title: String(localized: "Show English"), isOn: $settings.overlayShowEnglish)
                 }
-                Slider(value: $settings.overlayOpacity, in: 0.25...0.95, step: 0.05)
+
+                toggleRow(title: String(localized: "Show Speaker Labels"), isOn: $settings.overlayShowSpeakerLabels)
+
+                toggleRow(title: String(localized: "Show on All Spaces"), isOn: $settings.overlayAllSpaces)
+                    .onChange(of: settings.overlayAllSpaces) { _, _ in onApplyWindowBehavior() }
             }
         }
         .padding(16)
-        .frame(width: 280)
+        .frame(width: 292)
+    }
+
+    private func toggleRow(title: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 12.5, weight: .medium))
+            Spacer()
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+    }
+
+    private func sliderRow(
+        title: String,
+        valueText: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                Spacer()
+                Text(valueText)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range, step: step)
+                .controlSize(.small)
+        }
     }
 }
 
@@ -311,13 +581,14 @@ struct FloatingParagraphRow: View {
     let layout: OverlayLayout
     let chineseFontSize: Double
     let englishFontSize: Double
+    var lowOpacityBackdrop: Bool = false
 
     private var englishAttributed: AttributedString {
         var result = AttributedString()
         var previous = ""
         let committedColor = translationEnabled
-            ? Color(red: 0.682, green: 0.718, blue: 0.769)
-            : Color(red: 0.961, green: 0.969, blue: 0.980)
+            ? Color(red: 0.780, green: 0.816, blue: 0.867)
+            : Color(red: 0.976, green: 0.980, blue: 0.992)
         for section in sections {
             SubtitleParagraphText.appendEnglish(
                 section: section,
@@ -333,12 +604,12 @@ struct FloatingParagraphRow: View {
     private var chineseAttributed: AttributedString {
         var result = AttributedString()
         var previous = ""
-        let stableColor = Color(red: 0.961, green: 0.969, blue: 0.980)
+        let stableColor = Color(red: 0.980, green: 0.984, blue: 0.996)
         for section in sections {
             SubtitleParagraphText.appendChinese(
                 section: section,
                 stableColor: stableColor,
-                unstableColor: stableColor.opacity(0.52),
+                unstableColor: stableColor.opacity(0.54),
                 into: &result,
                 previous: &previous
             )
@@ -357,15 +628,7 @@ struct FloatingParagraphRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             if showSpeakerBadges {
-                Text(speaker.displayLabel)
-                    .font(.system(size: max(10, (translationEnabled ? chineseFontSize : englishFontSize) * 0.5), weight: .bold))
-                    .foregroundStyle(Color(red: 0.078, green: 0.102, blue: 0.149))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(CaptionsView.overlaySpeakerBadgeColor(for: speaker))
-                    )
+                speakerPill
                     .padding(.top, 3)
             }
 
@@ -401,8 +664,28 @@ struct FloatingParagraphRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .opacity(isPast ? 0.62 : 1.0)
+        .opacity(isPast ? 0.64 : 1.0)
         .transaction { $0.animation = nil }
+    }
+
+    private var speakerPill: some View {
+        let tone = SameWaveColors.overlaySpeakerBadgeColor(for: speaker)
+        let fontSize = max(10, min(13, (translationEnabled ? chineseFontSize : englishFontSize) * 0.48))
+        return Text(speaker.displayLabel)
+            .font(.system(size: fontSize, weight: .bold))
+            .foregroundStyle(tone)
+            .frame(minWidth: 34)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(tone.opacity(lowOpacityBackdrop ? 0.28 : 0.18))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(tone.opacity(0.45), lineWidth: 0.75)
+                    )
+            )
+            .shadow(color: .black.opacity(lowOpacityBackdrop ? 0.65 : 0.2), radius: lowOpacityBackdrop ? 3 : 1, y: 1)
     }
 
     private var englishTextView: some View {
@@ -412,7 +695,8 @@ struct FloatingParagraphRow: View {
                 weight: translationEnabled ? .medium : .semibold
             ))
             .lineSpacing(3)
-            .shadow(color: .black.opacity(translationEnabled ? 0.25 : 0.45), radius: 1.5, y: 1)
+            .shadow(color: .black.opacity(lowOpacityBackdrop ? 0.85 : (translationEnabled ? 0.35 : 0.55)),
+                    radius: lowOpacityBackdrop ? 3 : 1.5, y: 1)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -421,8 +705,10 @@ struct FloatingParagraphRow: View {
         Text(chineseAttributed)
             .font(.system(size: chineseFontSize, weight: .semibold))
             .lineSpacing(4)
-            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+            .shadow(color: .black.opacity(lowOpacityBackdrop ? 0.90 : 0.55),
+                    radius: lowOpacityBackdrop ? 4 : 2, y: 1)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
+

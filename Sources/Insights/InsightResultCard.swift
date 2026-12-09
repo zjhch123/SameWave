@@ -80,10 +80,11 @@ struct InsightResultCard: View {
     }
 
     private func card(selection: Result<InsightSnapshotValue, Error>?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .top, spacing: 8) {
                 Text(configuration.displayTitle)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(SameWaveColors.primaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 generateButton
@@ -91,26 +92,33 @@ struct InsightResultCard: View {
             generationStatus(usesSections: false)
             ForEach(unsaved) { value in
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Unsaved result").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    Text("Unsaved result").font(.caption.weight(.semibold)).foregroundStyle(SameWaveColors.warning)
                     versionContent(value)
                     Button("Retry Save") { retrySave?(value.id) }.font(.caption)
                 }
             }
             if let selection {
                 savedContent(selection)
-                Divider().overlay(CaptionsView.borderSoft)
+                Divider().overlay(SameWaveColors.borderSubtle)
                 historyFooter
             } else if unsaved.isEmpty {
                 Text(isGenerating || state == .queued ? String(localized: "Your insight will appear here.") : emptyMessage)
-                    .foregroundStyle(CaptionsView.muted)
+                    .foregroundStyle(SameWaveColors.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .font(.system(size: 13))
-        .foregroundStyle(CaptionsView.fg)
+        .foregroundStyle(SameWaveColors.primaryText)
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(InsightCardPalette.fill(tone), in: RoundedRectangle(cornerRadius: 12))
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(InsightCardPalette.fill(tone))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(InsightCardPalette.border(tone), lineWidth: 1)
+                )
+        )
     }
 
     @ViewBuilder private func savedContent(_ selection: Result<InsightSnapshotValue, Error>) -> some View {
@@ -188,7 +196,15 @@ struct InsightResultCard: View {
                         }
                     }
                 } label: {
-                    Text(historyLabel).font(.system(size: 10)).lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(historyLabel)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(SameWaveColors.secondaryText)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(SameWaveColors.subtlePillFill))
                 }
                 .menuStyle(.borderlessButton).fixedSize()
                 .accessibilityLabel("History for \(configuration.displayTitle)")
