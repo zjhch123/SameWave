@@ -231,17 +231,24 @@ private actor FakeIncrementalTranslator: IncrementalTranslatorProtocol {
 }
 
 private actor CapturingCompletionBackend: CompletionBackendProtocol {
-    let reply: String
+    let replies: [String]
     private(set) var lastPrompt = ""
     private(set) var lastStop: [String] = []
+    private(set) var tokenLimits: [Int] = []
 
     init(reply: String) {
-        self.reply = reply
+        self.replies = [reply]
+    }
+
+    init(replies: [String]) {
+        self.replies = replies
     }
 
     func complete(prompt: String, maxTokens: Int, stop: [String]) async throws -> String {
         lastPrompt = prompt
         lastStop = stop
+        let reply = replies[min(tokenLimits.count, replies.count - 1)]
+        tokenLimits.append(maxTokens)
         return reply
     }
 }
@@ -250,6 +257,145 @@ private actor CapturingCompletionBackend: CompletionBackendProtocol {
 
 @MainActor
 final class FiveModelPipelineTests: XCTestCase {
+    func testSilenceDefaultDoesNotPersistUntilChangedAndKeepsUserOverride() {
+        let defaults = Phase2Fixture.defaults(self)
+        let key = "engine.asrMinSilenceSeconds"
+        let settings = EngineSettings(defaults: defaults)
+        XCTAssertEqual(settings.asrMinSilenceSeconds, 0.65)
+        XCTAssertEqual(VadChunkedConfig.defaultMinSilenceSeconds, 0.65)
+        XCTAssertNil(defaults.object(forKey: key))
+        settings.asrMinSilenceSeconds = 0.4
+        XCTAssertEqual(EngineSettings(defaults: defaults).asrMinSilenceSeconds, 0.4)
+    }
+
+    func testPureFillersBypassQwenAndShortFragmentsSuppressContextAndLimitTokens() async throws {
+        let context = [TranslationContextPair(
+            english: "We will use the solution after the review.",
+            chinese: "所以这就是解决方案。之后我们将利用这一点来完成整个流程。"
+        )]
+        let backend = CapturingCompletionBackend(reply: "我")
+        let translator = QwenIncrementalTranslator(backend: backend)
+        for filler in ["Um", "Uh", "Uh-huh.", "Hmm", "Hm", "Mhm", "Mm", "Mm-hmm.", "Ah", "Er", "Erm", "Oh", "So uh", "Um so", "Uh yeah"] {
+            let result = try await translator.translate(filler, context: context)
+            XCTAssertLessThanOrEqual(result.count, 1)
+            XCTAssertTrue(TranscriptText.containsChinese(result))
+        }
+        let fillerLimits = await backend.tokenLimits
+        XCTAssertTrue(fillerLimits.isEmpty, "Pure fillers must not touch the model")
+        for fragment in ["I", "The", "A", "And", "But", "Or", "So", "We", "Then", "Like", "It", "To", "Of", "My explain.", "Ship now", "Don't overcomplicate", "state-of-the-art"] {
+            _ = try await translator.translate(fragment, context: context)
+            let prompt = await backend.lastPrompt
+            let limits = await backend.tokenLimits
+            XCTAssertFalse(prompt.contains("Previous context"), fragment)
+            XCTAssertFalse(prompt.contains(context[0].chinese), fragment)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(limits.last), 20, fragment)
+        }
+        let continued = try await translator.continueTranslation(
+            source: "Um", targetPrefix: "已确认", context: context, partial: false
+        )
+        XCTAssertEqual(continued, "已确认")
+    }
+
+    func testShortContextEchoRetriesWithoutContextAndRejectsRepeatedEcho() async throws {
+        let previous = "这是之前已经翻译过的完整中文句子。"
+        let context = [TranslationContextPair(english: "The complete previous sentence.", chinese: previous)]
+        let backend = CapturingCompletionBackend(replies: [previous, "请解释一下"])
+        let translator = QwenIncrementalTranslator(backend: backend)
+        let result = try await translator.translate("Please explain this.", context: context)
+        XCTAssertEqual(result, "请解释一下")
+        let retryPrompt = await backend.lastPrompt
+        let limits = await backend.tokenLimits
+        XCTAssertFalse(retryPrompt.contains("Previous context"))
+        XCTAssertEqual(limits, [160, 30])
+        let failing = QwenIncrementalTranslator(backend: CapturingCompletionBackend(reply: previous))
+        do {
+            _ = try await failing.translate("I", context: context)
+            XCTFail("Repeated hallucinations must fail instead of entering captions")
+        } catch {
+            XCTAssertTrue(error is QwenTranslatorError)
+        }
+    }
+
+    func testExactMeetingFragmentContextsNeverReachShortSourceCompletion() async throws {
+        for replay in RealFiveModelSmokeTests.fragmentReplays {
+            let backend = CapturingCompletionBackend(reply: "我")
+            let translator = QwenIncrementalTranslator(backend: backend)
+            let output = try await translator.translate(replay.source, context: replay.context)
+            let prompt = await backend.lastPrompt
+            let limits = await backend.tokenLimits
+            XCTAssertFalse(prompt.contains("Previous context"), "Audit index \(replay.index)")
+            XCTAssertFalse(SpokenFragment.repeatsContext(output, context: replay.context))
+            XCTAssertLessThanOrEqual(output.count, 2)
+            if replay.source == "Um" {
+                XCTAssertTrue(limits.isEmpty)
+            } else {
+                XCTAssertLessThanOrEqual(try XCTUnwrap(limits.last), 20)
+            }
+        }
+    }
+
+    func testProtectedASCIIBoundariesKeepSpacesWithoutSplittingWordsOrLockedPrefix() throws {
+        XCTAssertEqual(
+            QwenIncrementalTranslator.cleanContinuation(
+                targetPrefix: "", generated: "Uh「Xinyi」「Jessica Zhang」", stripGlossaryBrackets: true
+            ), "Uh Xinyi Jessica Zhang"
+        )
+        for generated in ["「CT」「ODB」", "[CT][ODB]"] {
+            XCTAssertEqual(QwenIncrementalTranslator.cleanContinuation(
+                targetPrefix: "", generated: generated, stripGlossaryBrackets: true
+            ), "CT ODB")
+        }
+        XCTAssertEqual(QwenIncrementalTranslator.cleanContinuation(
+            targetPrefix: "File", generated: "Item「CT」「ODB」", stripGlossaryBrackets: true
+        ), "FileItem CT ODB")
+        let names = try XCTUnwrap(OpusMTTranslator.maskGlossaryTerms(
+            in: "Uh Xinyi Jessica Zhang", normalizedVocabulary: ["Xinyi", "Jessica Zhang"]
+        ))
+        XCTAssertEqual(OpusMTTranslator.restoreGlossaryTerms(
+            in: "UhQX0QX1", placeholders: names.placeholders
+        ), "Uh Xinyi Jessica Zhang")
+        XCTAssertEqual(OpusMTTranslator.restoreGlossaryTerms(
+            in: "QX0QX1", placeholders: [(token: "QX0", term: "CT"), (token: "QX1", term: "ODB")]
+        ), "CT ODB")
+        XCTAssertEqual(OpusMTTranslator.restoreGlossaryTerms(
+            in: "检查QX0。", placeholders: [(token: "QX0", term: "FileItem")]
+        ), "检查FileItem。")
+    }
+
+    func testSchedulerExcludesRestoredAndNewFillersFromContextAndSuppressesShortContext() async {
+        let llm = FakeIncrementalTranslator { _, _, _, _ in "新的有效译文。" }
+        let scheduler = TranslationScheduler(draft: nil, llm: llm, publishInterval: .zero)
+        var good = Section(id: 0, speaker: .remote)
+        good.committedSource = ["This is substantive prior speech."]
+        good.targetText = "之前的有效语音。"
+        good.translationState = .done
+        var filler = Section(id: 1, speaker: .remote)
+        filler.committedSource = ["Um"]
+        filler.targetText = "以前的错误重复内容。"
+        filler.translationState = .done
+        await scheduler.seedRestored([good, filler])
+        await scheduler.handle(
+            .final(sid: 2, text: "Uh", segmentID: 2, startSeconds: 2, endSeconds: 3), defaultSpeaker: .remote
+        )
+        _ = await scheduler.waitUntilIdle(timeout: .seconds(2))
+        let fillerCalls = await llm.calls
+        XCTAssertTrue(fillerCalls.isEmpty)
+        let snapshot = await scheduler.snapshot()
+        XCTAssertEqual(snapshot.sentences.first { $0.sid == 2 }?.zhCommitted, "呃")
+        await scheduler.handle(
+            .final(sid: 3, text: "Please explain the complete solution.", segmentID: 3, startSeconds: 3, endSeconds: 4),
+            defaultSpeaker: .remote
+        )
+        _ = await scheduler.waitUntilIdle(timeout: .seconds(2))
+        let longCalls = await llm.calls
+        XCTAssertEqual(longCalls.last?.contextCount, 1)
+        await scheduler.handle(
+            .final(sid: 4, text: "My explain.", segmentID: 4, startSeconds: 4, endSeconds: 5), defaultSpeaker: .remote
+        )
+        _ = await scheduler.waitUntilIdle(timeout: .seconds(2))
+        let shortCalls = await llm.calls
+        XCTAssertEqual(shortCalls.last?.contextCount, 0)
+    }
 
     // MARK: - LocalAgreement & HypothesisStabilizer
 

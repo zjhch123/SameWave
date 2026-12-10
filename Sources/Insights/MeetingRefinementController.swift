@@ -13,6 +13,7 @@ final class MeetingRefinementController {
     private let meetingID: UUID
     private let history: MeetingHistoryStore
     private let settings: AISettings
+    private let vocabularySettings: SpeechVocabularySettings
     private let providerFactory: () -> (any LLMProvider)?
     @ObservationIgnored private var refinementTask: Task<Void, Never>?
     @ObservationIgnored private var titleTask: Task<Void, Never>?
@@ -23,6 +24,7 @@ final class MeetingRefinementController {
         self.meetingID = meetingID
         self.history = history
         self.settings = settings
+        self.vocabularySettings = vocabulary
         self.providerFactory = providerFactory ?? { settings.makeProvider() }
         refiner = TranscriptRefiner(settings: settings, vocabularySettings: vocabulary,
                                     providerFactory: providerFactory)
@@ -40,6 +42,9 @@ final class MeetingRefinementController {
             let lines = record.lines
             let translateToChinese = record.translateToChinese
             let glossary = record.glossaryJSON
+            let vocabulary = SpeechVocabularySettings.normalized(
+                vocabularySettings.phrases + record.vocabulary.map(\.phrase)
+            )
             errorMessage = nil
             isRefining = true
             refinementTask = Task { @MainActor [weak self] in
@@ -50,7 +55,7 @@ final class MeetingRefinementController {
                 do {
                     try Task.checkCancellation()
                     let outcome = try await refiner.refine(lines: lines, translateToChinese: translateToChinese,
-                                                          priorGlossaryJSON: glossary)
+                                                          priorGlossaryJSON: glossary, vocabulary: vocabulary)
                     try Task.checkCancellation()
                     guard token == expectedToken, let owner = try history.record(id: meetingID) else { return }
                     try history.saveRefinement(outcome, to: owner)

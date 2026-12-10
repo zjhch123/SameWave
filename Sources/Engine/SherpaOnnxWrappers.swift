@@ -101,7 +101,7 @@ actor SileroVADEngine: VADEngine {
     init(
         modelURL: URL,
         threshold: Float = 0.5,
-        minSilenceSeconds: Double = 0.4,
+        minSilenceSeconds: Double = VadChunkedConfig.defaultMinSilenceSeconds,
         powerSaving: Bool = false
     ) throws {
         guard FileManager.default.fileExists(atPath: modelURL.path) else {

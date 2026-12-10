@@ -155,7 +155,8 @@ final class TranscriptLine {
     /// never overwritten, so the user can always switch back and verify what was actually
     /// said. nil until this line has been refined. `refinedSource` = conservatively
     /// cleaned original (filler words removed, no rewriting); `refinedTarget` = translation
-    /// redone with full context + glossary.
+    /// redone with full context + glossary. Empty strings intentionally clear filler/noise;
+    /// only nil means unrefined and falls back to the original.
     var refinedSource: String?
     var refinedTarget: String?
 
@@ -187,15 +188,14 @@ final class TranscriptLine {
     var timeText: String { DateFormat.clock.string(from: spokenAt) }
 
     /// Source to display given the Original/Refined toggle: the refined original when asked and
-    /// available, else the raw original. Falling back to the original means a page-wide
-    /// "Refined" toggle still shows every line (even ones the LLM happened to skip).
+    /// available, else the raw original. Explicitly empty refinements never revive raw noise.
     func displaySource(refined: Bool) -> String {
-        if refined, let r = refinedSource?.trimmed, !r.isEmpty { return r }
+        if refined, let r = refinedSource?.trimmed { return r }
         return sourceText
     }
     /// Translation to display given the toggle, same fallback rule as `displaySource`.
     func displayTarget(refined: Bool) -> String {
-        if refined, let r = refinedTarget?.trimmed, !r.isEmpty { return r }
+        if refined, let r = refinedTarget?.trimmed { return r }
         return targetText
     }
 }
@@ -353,11 +353,9 @@ final class MeetingHistoryStore {
         for line in record.lines {
             guard let refined = outcome.byIndex[line.orderIndex] else { continue }
             let source = refined.source.trimmed
-            if !source.isEmpty {
-                line.refinedSource = source
-                if !record.translateToChinese { line.refinedTarget = source }
-            }
-            if let target = refined.target?.trimmed, !target.isEmpty { line.refinedTarget = target }
+            line.refinedSource = source
+            if !record.translateToChinese { line.refinedTarget = source }
+            if let target = refined.target?.trimmed { line.refinedTarget = target }
         }
         record.glossaryJSON = outcome.glossaryJSON
         record.refinedAt = .now

@@ -16,6 +16,22 @@ Naming maintenance: historical project identifiers and file paths use current Sa
 
 ---
 
+<a id="dec-20261210-001"></a>
+## DEC-20261210-001: Context-budgeted concurrent refinement and isolated short speech
+
+- **Date:** 2026-12-10
+- **Status:** Accepted
+- **Scope:** Post-meeting refinement requests and persistence; live translation context; default acoustic segmentation
+- **Context:** A 1,410.8-second meeting contained 355 lines and 13,707 source characters. Fixed eight-line refinement generated 45 serial requests with changing glossary prompts. Six isolated fragments repeated earlier Chinese, and two protected ASCII boundaries lost spaces. The 0.4-second silence default encouraged premature fragments.
+- **Decision:** Derive refinement batches from the user context budget plus independent response-size/120-line caps, keeping small meetings in one request. For larger meetings, obtain a global glossary before running at most four immutable-prompt batch requests concurrently; fall back to a first-batch glossary seed if the scan cannot fit or fails. Bisect truncated responses recursively within the same concurrency slot. Freeze merged personal/meeting vocabulary at start. Treat explicit empty refined strings as intentional removal, distinct from missing refinements. Translate pure fillers locally, exclude them from context history, and suppress context/token growth for ultra-short sources; retry a detected short-source context echo once without context, then fail explicitly. Restore ASCII spacing only at protected-token/bracket boundaries. Default VAD silence to 0.65 seconds without replacing saved user values.
+- **Rejected alternatives:** Keeping tiny serial batches (unnecessary latency/cache churn); unbounded concurrency (provider load); scaling solely with input context size (ignores response-token ceilings); growing the glossary after every parallel response (order-dependent terminology and prompts); passing three preceding Chinese sentences to isolated fillers (reproduced hallucinations); treating empty refinements as missing (revives incorrect raw translations); overwriting existing silence preferences (discards deliberate tuning).
+- **Rationale/tradeoffs:** A glossary pre-pass adds one dependency wave but gives all batches consistent terminology and identical cacheable prompts. Soft balancing targets avoid a tiny fifth tail in uneven real speech while retaining hard safety caps. Retries preserve successful sibling halves. Short-source isolation sacrifices contextual disambiguation where source evidence is weakest; committed prefixes remain immutable. The new silence default trades 250 ms of closure latency for fewer thinking-pause cuts; it is not an ASR accuracy benchmark.
+- **Impact:** The audited shape becomes four batches (89/89/89/88 lines; 3,353/3,923/3,320/3,111 characters), five requests including the glossary instead of 45. The exact six real prior-context replays change from 6/6 context echoes to 0/6; protected name/acronym spacing survives both real translators. Originals remain available under Original view; empty refined results no longer display or export stale noise. The shared provider completion timeout is 120 seconds; the settings-wide context default is unchanged.
+- **Validation:** Deterministic batching, bounded concurrency, prompt identity, glossary fallback, cancellation/ownership, truncation bisection, merged vocabulary, empty-result persistence/display, fragment isolation, ASCII boundaries, and preference persistence tests; strict-concurrency build; exact local Qwen3.5-2B replay with original three-pair contexts and Opus-MT/Qwen spacing checks. Remote-provider wall-clock refinement speed and changed VAD cut rates require separate meeting measurements.
+- **Files:** `Sources/Insights/TranscriptRefiner.swift`, `Sources/Insights/MeetingRefinementController.swift`, `Sources/AI/OpenAICompatibleProvider.swift`, `Sources/Engine/QwenIncrementalTranslator.swift`, `Sources/Engine/TranslationScheduler.swift`, `Sources/Engine/OpusMTTranslator.swift`, `Sources/Engine/EngineSettings.swift`, `Sources/Engine/VadChunkedASR.swift`, `Sources/Engine/SherpaOnnxWrappers.swift`, `Sources/History/MeetingHistory.swift`, `Tests/TranscriptRefinerTests.swift`, `Tests/MeetingRefinementControllerTests.swift`, `Tests/FiveModelPipelineTests.swift`, `Tests/RealFiveModelSmokeTests.swift`, and the live-caption/refinement references.
+
+---
+
 <a id="dec-20261209-003"></a>
 ## DEC-20261209-003: Three-layer live vocabulary enforcement and adaptive Light/Dark macOS 26 UI tokens
 

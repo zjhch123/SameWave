@@ -59,7 +59,7 @@ The product has grown from a caption utility into a meeting workspace with trans
 | Boolean lifecycle + 900 ms save delay | Explicit state + awaitable finalization | Avoid illegal transitions, lost final words, stale-session writes |
 | Unsafe Sendable + minimal checking | Actor/MainActor isolation + complete checking | Compiler-checked capture/recognition boundaries |
 | No test target | XCTest domain regressions | Protect Sections, scheduling, persistence, AI logic |
-| One all-purpose insight object | `InsightEngine` + `TranscriptRefiner` + `MeetingTitleGenerator` | Separate bounded insight concurrency, serial refinement batches, and one-shot titles |
+| One all-purpose insight object | `InsightEngine` + `TranscriptRefiner` + `MeetingTitleGenerator` | Separate bounded insight concurrency, bounded concurrent refinement batches, and one-shot titles |
 
 Old implementations are no longer selectable paths. [`Sources/`](../Sources/) and [`project.yml`](../project.yml) define the current architecture.
 

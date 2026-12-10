@@ -7,7 +7,7 @@ import Foundation
 ///
 /// Non-streaming: each operation receives one complete JSON response for validation.
 struct OpenAICompatibleProvider: LLMProvider {
-    static let completionTimeout: TimeInterval = 60
+    static let completionTimeout: TimeInterval = 120
 
     let config: LLMProviderConfig
     let apiKey: String

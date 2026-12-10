@@ -6,6 +6,37 @@ struct TranslationContextPair: Equatable, Sendable {
     let chinese: String
 }
 
+enum SpokenFragment {
+    static func wordCount(_ source: String) -> Int {
+        source.split(whereSeparator: \.isWhitespace).count
+    }
+
+    static func fillerTranslation(_ source: String) -> String? {
+        switch source.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: " ") {
+        case "um", "uh", "er", "erm", "so uh", "um so": "\u{5443}"
+        case "uh huh", "hmm", "hm", "mhm", "mm", "mm hmm", "uh yeah": "\u{55EF}"
+        case "ah", "oh": "\u{554A}"
+        default: nil
+        }
+    }
+
+    static func suppressesContext(_ source: String) -> Bool {
+        wordCount(source) <= 2 || source.trimmed.count <= 12
+    }
+
+    static func repeatsContext(_ output: String, context: [TranslationContextPair]) -> Bool {
+        let chars = Array(output)
+        guard chars.count >= 10 else { return false }
+        for start in 0...(chars.count - 10) {
+            let chunk = String(chars[start..<(start + 10)])
+            if TranscriptText.containsChinese(chunk), context.contains(where: { $0.chinese.contains(chunk) }) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
 protocol IncrementalTranslatorProtocol: Sendable {
     func translate(_ text: String, context: [TranslationContextPair]) async throws -> String
     func continueTranslation(
@@ -286,18 +317,39 @@ final class QwenIncrementalTranslator: IncrementalTranslatorProtocol, Sendable {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return targetPrefix }
 
-        let promptInfo = buildPromptInfo(source: trimmed, context: context, partial: partial)
+        try Task.checkCancellation()
+        if let filler = SpokenFragment.fillerTranslation(trimmed) {
+            return targetPrefix.isEmpty ? filler : targetPrefix
+        }
+        let short = SpokenFragment.suppressesContext(trimmed)
+        let wordCount = SpokenFragment.wordCount(trimmed)
+        let tokenLimit = short ? min(maxTokens, max(16, wordCount * 10)) : maxTokens
+        let promptInfo = buildPromptInfo(source: trimmed, context: short ? [] : context, partial: partial)
         let prompt = promptInfo.prompt + targetPrefix
         var stop = template.stopTokens
         if !targetPrefix.isEmpty {
             stop.append("\n")
         }
-        let generated = try await backend.complete(prompt: prompt, maxTokens: maxTokens, stop: stop)
-        return Self.cleanContinuation(
+        let generated = try await backend.complete(prompt: prompt, maxTokens: tokenLimit, stop: stop)
+        let result = Self.cleanContinuation(
             targetPrefix: targetPrefix,
             generated: generated,
             stripGlossaryBrackets: promptInfo.hasGlossaryBrackets
         )
+        if wordCount <= 3, targetPrefix.isEmpty, SpokenFragment.repeatsContext(result, context: context) {
+            let retry = buildPromptInfo(source: trimmed, context: [], partial: partial)
+            let generated = try await backend.complete(
+                prompt: retry.prompt, maxTokens: min(maxTokens, max(16, wordCount * 10)), stop: stop
+            )
+            let cleaned = Self.cleanContinuation(
+                targetPrefix: "", generated: generated, stripGlossaryBrackets: retry.hasGlossaryBrackets
+            )
+            guard !SpokenFragment.repeatsContext(cleaned, context: context) else {
+                throw QwenTranslatorError.invalidResponse
+            }
+            return cleaned
+        }
+        return result
     }
 
     // Leading output labels some LLMs prepend before a translation (English + CJK Unicode escapes).
@@ -322,8 +374,14 @@ final class QwenIncrementalTranslator: IncrementalTranslatorProtocol, Sendable {
         }
         let firstLine = stripGlossaryBrackets
             ? rawFirstLine
+                .replacingOccurrences(
+                    of: "(?<=[A-Za-z0-9])[\u{300C}\u{300D}\\[\\]]+(?=[A-Za-z0-9])",
+                    with: " ", options: .regularExpression
+                )
                 .replacingOccurrences(of: glossaryOpenBracket, with: "")
                 .replacingOccurrences(of: glossaryCloseBracket, with: "")
+                .replacingOccurrences(of: "[", with: "")
+                .replacingOccurrences(of: "]", with: "")
             : rawFirstLine
 
         let cleaned: String

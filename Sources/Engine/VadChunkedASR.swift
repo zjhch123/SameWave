@@ -47,6 +47,7 @@ protocol OfflineASRRecognizer: Sendable {
 
 /// Configuration for pseudo-streaming VAD + periodic re-decoding.
 struct VadChunkedConfig: Equatable, Sendable {
+    static let defaultMinSilenceSeconds: Double = 0.65
     var decodeIntervalSeconds: Double = 0.5
     var maxSegmentSeconds: Double = 20.0
     var agreementN: Int = 2

@@ -156,7 +156,7 @@ struct SubtitleSettingsView: View {
                     HStack {
                         Text("Minimum Silence to Finalize")
                         Spacer()
-                        Text(String(format: "%.1fs", settings.asrMinSilenceSeconds))
+                        Text(String(format: "%.2fs", settings.asrMinSilenceSeconds))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }

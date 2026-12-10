@@ -129,6 +129,12 @@ actor OpusMTTranslator: DraftTranslatorProtocol {
         var restored = output
         // Replace higher indices first so QX10 is never partially matched by QX1.
         for entry in placeholders.reversed() {
+            let token = NSRegularExpression.escapedPattern(for: entry.token)
+            restored = restored.replacingOccurrences(
+                of: "(?<=[A-Za-z0-9])\(token)", with: " \(entry.token)", options: .regularExpression
+            ).replacingOccurrences(
+                of: "\(token)(?=[A-Za-z0-9])", with: "\(entry.token) ", options: .regularExpression
+            )
             restored = restored.replacingOccurrences(of: entry.token, with: entry.term)
         }
         return restored

@@ -5,6 +5,95 @@ import XCTest
 
 @MainActor
 final class RealFiveModelSmokeTests: XCTestCase {
+    struct FragmentReplay {
+        let index: Int
+        let source: String
+        let context: [TranslationContextPair]
+    }
+
+    static let fragmentReplays: [FragmentReplay] = [
+        .init(index: 58, source: "Um", context: [
+            .init(english: "We we have done the code finish before this week, so we s we have some time to do the bug fix, like also the validation here.",
+                  chinese: "我们本周之前已经完成了代码，所以我们有时间进行 bug 修复，包括这里的验证。"),
+            .init(english: "And uh next uh for the IAS, hi Ala and Alex, can you update the status?",
+                  chinese: "嗯，接下来，IAS 方面，嗨，阿拉和亚历克斯，能否更新一下进度？"),
+            .init(english: "Uh yeah I can provide an update.", chinese: "嗯，是的，我能够提供更新。")
+        ]),
+        .init(index: 176, source: "Um", context: [
+            .init(english: "So this is solution.", chinese: "所以这就是解决方案。"),
+            .init(english: "So, based on in short is after Yamphos PR is in, we will leverage that to also maybe re also require to discuss with store to supporting the IAS scenario.",
+                  chinese: "所以，基于在简短的在 Yamphos PR 之后，我们将利用这一点，也许还需要与商店讨论以支持IAS场景。"),
+            .init(english: "But the overall solution is at a search for folder above configuration.",
+                  chinese: "但整体解决方案是在搜索文件夹上方的配置。")
+        ]),
+        .init(index: 206, source: "My explain.", context: [
+            .init(english: "Then we know that store agreed for this solution.", chinese: "然后我们知道，客户同意了这个解决方案。"),
+            .init(english: "Then for IAS we just need to change.", chinese: "然后对于IAS，我们只需要修改。"),
+            .init(english: "to support the the you know I that needs to be changed.",
+                  chinese: "为了支持那个需要修改的部分，我知道那个需要修改的部分。")
+        ]),
+        .init(index: 230, source: "Um", context: [
+            .init(english: "Or", chinese: "或者"),
+            .init(english: "Yeah, so then you are going to", chinese: "是的，那么接下来您就会进入搜索文件夹，对吗？"),
+            .init(english: "Oh i see I we compare AM index and then they're giving me the data, and then you are going to double check.",
+                  chinese: "哦，我明白了。我们比较 AM 指数，然后他们给我提供数据，接下来您会进行双重检查。")
+        ]),
+        .init(index: 247, source: "I", context: [
+            .init(english: "So that's what I mentioned.", chinese: "所以，这就是我刚才提到的。"),
+            .init(english: "So much for the", chinese: "所以，到此为止。"),
+            .init(english: "We are well over to", chinese: "我们已经顺利到达")
+        ]),
+        .init(index: 321, source: "The", context: [
+            .init(english: "Folder is the need to be created.", chinese: "文件夹是必须创建的。"),
+            .init(english: "In my understanding, it is a later case because.", chinese: "根据我的理解，这是一个后续的情况，因为。"),
+            .init(english: "That's a different um", chinese: "那是一种不同的情况，嗯。")
+        ])
+    ]
+
+    func testRealQwenShortFragmentContextReplayAndASCIISpacing() async throws {
+        guard ProcessInfo.processInfo.environment["SAMEWAVE_RUN_REAL_SMOKE"] == "1" else {
+            throw XCTSkip("Set SAMEWAVE_RUN_REAL_SMOKE=1 to replay the real short-fragment audit.")
+        }
+        let models = EngineSettings.defaultModelsDirectoryURL
+        let manager = LlamaServerManager()
+        let port = try await manager.start(config: .init(
+            modelURL: models.appending(path: ModelManifest.qwenFilename), nGPULayers: 99,
+            contextSize: 4096, threads: 2, promptCache: false, startupTimeoutSeconds: 120
+        ))
+        defer { Task { await manager.stop() } }
+        let backend = LlamaCompletionClient(port: port)
+        let vocabulary = SpeechVocabularySettings.normalized(SpeechVocabularySettings.defaultPhrases + ["Xinyi", "CT"])
+        let translator = QwenIncrementalTranslator(backend: backend, vocabulary: vocabulary)
+        var baselineRepeats = 0
+        for replay in Self.fragmentReplays {
+            let raw = try await backend.complete(
+                prompt: translator.buildPrompt(source: replay.source, context: replay.context, partial: false),
+                maxTokens: 160, stop: ChatPromptTemplate.chatML.stopTokens
+            )
+            let baseline = QwenIncrementalTranslator.cleanContinuation(targetPrefix: "", generated: raw)
+            if SpokenFragment.repeatsContext(baseline, context: replay.context) { baselineRepeats += 1 }
+            let fixed = try await translator.translate(replay.source, context: replay.context)
+            print("FRAGMENT [\(replay.index)] \(replay.source) | baseline: \(baseline) | guarded: \(fixed)")
+            XCTAssertFalse(SpokenFragment.repeatsContext(fixed, context: replay.context), fixed)
+            XCTAssertFalse(fixed.isEmpty)
+            XCTAssertLessThanOrEqual(fixed.count, max(4, SpokenFragment.wordCount(replay.source) * 6), fixed)
+            if replay.source == "I" { XCTAssertTrue(fixed.contains("我"), fixed) }
+            if replay.source == "Um" { XCTAssertEqual(fixed, "呃") }
+        }
+        print("FRAGMENT REPLAY: baseline context repeats \(baselineRepeats)/6; guarded 0/6")
+        let opus = try OpusMTTranslator(modelDirectoryURL: models.appending(path: ModelManifest.opusMTDir),
+                                        vocabulary: vocabulary)
+        for source in ["Uh Xinyi Jessica Zhang", "CT ODB"] {
+            let draft = try await opus.translate(source)
+            let final = try await translator.translate(source, context: [])
+            print("ASCII SPACING: \(source) | Opus-MT: \(draft) | Qwen3.5-2B: \(final)")
+            let expected = source == "CT ODB" ? "CT ODB" : "Xinyi Jessica Zhang"
+            XCTAssertTrue(draft.contains(expected), draft)
+            XCTAssertTrue(final.contains(expected), final)
+        }
+        await manager.stop()
+    }
+
     func testEndToEndRealFiveModelPipeline() async throws {
         guard ProcessInfo.processInfo.environment["SAMEWAVE_RUN_REAL_SMOKE"] == "1" else {
             throw XCTSkip("Set SAMEWAVE_RUN_REAL_SMOKE=1 to run the real 5-model local audio smoke test.")
@@ -54,7 +143,8 @@ final class RealFiveModelSmokeTests: XCTestCase {
 
         // 1. Load Silero VAD + Parakeet-TDT (with hotwords + generated bpe.vocab) + TitaNet + Opus-MT
         let loadStart = clock.now
-        let vad = try SileroVADEngine(modelURL: vadURL, threshold: 0.5, minSilenceSeconds: 0.4)
+        let vad = try SileroVADEngine(modelURL: vadURL, threshold: 0.5)
+        XCTAssertEqual(vad.minSilenceSeconds, 0.65)
         let parakeet = try ParakeetRecognizer(files: parakeetFiles, hotwords: vocabulary, hotwordsScore: 2.0, numThreads: 2)
         let titanet = try TitaNetEmbedder(modelURL: titanetURL, numThreads: 2)
         let opus = try OpusMTTranslator(modelDirectoryURL: opusDir, targetToken: ">>cmn_Hans<<", beamSize: 1, numThreads: 2, vocabulary: vocabulary)

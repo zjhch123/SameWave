@@ -233,7 +233,7 @@ final class EngineSettings {
         paragraphPauseSeconds = defaults.object(forKey: Keys.paragraphPauseSeconds) as? Double ?? paragraphDefaults.pauseSeconds
         splitParagraphOnSpeakerChange = defaults.object(forKey: Keys.splitParagraphOnSpeakerChange) as? Bool ?? paragraphDefaults.splitOnSpeaker
         asrDecodeIntervalSeconds = defaults.object(forKey: Keys.asrDecodeIntervalSeconds) as? Double ?? vadDefaults.decodeIntervalSeconds
-        asrMinSilenceSeconds = defaults.object(forKey: Keys.asrMinSilenceSeconds) as? Double ?? 0.4
+        asrMinSilenceSeconds = defaults.object(forKey: Keys.asrMinSilenceSeconds) as? Double ?? VadChunkedConfig.defaultMinSilenceSeconds
         latencyEventLogEnabled = defaults.object(forKey: Keys.latencyEventLogEnabled) as? Bool ?? false
 
         modelsDirectoryPath = defaults.string(forKey: Keys.modelsDirectoryPath)
