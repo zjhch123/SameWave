@@ -998,6 +998,22 @@
         }
       }
     },
+    "Both": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Both"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "两者"
+          }
+        }
+      }
+    },
     "Bundled llama-server binary could not be found.": {
       "localizations": {
         "en": {
@@ -1634,6 +1650,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法启动麦克风：%@"
+          }
+        }
+      }
+    },
+    "Could not switch audio source: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not switch audio source: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法切换音频来源：%@"
           }
         }
       }
@@ -5671,6 +5703,22 @@
         }
       }
     },
+    "Speaker labels need the TitaNet model. Download it in Settings › Models.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speaker labels need the TitaNet model. Download it in Settings › Models."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "说话人标签需要 TitaNet 模型，请在“设置 › 模型”中下载。"
+          }
+        }
+      }
+    },
     "Speech Recognition (Parakeet-TDT 0.6B)": {
       "localizations": {
         "en": {
@@ -5993,18 +6041,18 @@
         }
       }
     },
-    "System + Microphone": {
+    "Switch audio sources before or during a meeting, including while paused.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "System + Microphone"
+            "value": "Switch audio sources before or during a meeting, including while paused."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "系统音频 + 麦克风"
+            "value": "会议开始前、进行中或暂停时均可切换音频来源。"
           }
         }
       }

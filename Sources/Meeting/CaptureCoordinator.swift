@@ -21,14 +21,10 @@ final class CaptureCoordinator {
         }
     }
 
-    var audioSource: AudioSourceMode {
-        get { engineSettings.audioSource }
-        set {
-            guard !isRunning, engineSettings.audioSource != newValue else { return }
-            engineSettings.audioSource = newValue
-            captionMyMic = newValue.includesMicrophone
-            modelManager.refreshStatus()
-        }
+    var audioSource: AudioSourceMode { engineSettings.audioSource }
+    private(set) var isSwitchingAudioSource = false
+    var canSwitchAudioSource: Bool {
+        !isTransitioning && !isSwitchingAudioSource && !isChangingMicrophone && audioTeardownWaiters == 0
     }
 
     private(set) var captionMyMic: Bool
@@ -78,17 +74,33 @@ final class CaptureCoordinator {
     private var pipeline: LocalSpeechPipeline?
     private(set) var meetingSpeakerTracker: SpeakerTracker?
     private var activeTeardownTask: Task<Bool, Never>?
-    private var systemCapture: SystemAudioCaptureSCK?
-    private var microphoneCapture: MicrophoneCapture?
+    private var systemCapture: (any SystemAudioCapturing)?
+    private var microphoneCapture: (any MicrophoneCapturing)?
+    private var systemCaptureID: UUID?
+    private var microphoneCaptureID: UUID?
+    private let makeSystemCapture: (
+        @escaping @Sendable ([Float], Double) -> Void,
+        @escaping @Sendable (Error) -> Void
+    ) -> any SystemAudioCapturing
+    private let makeMicrophoneCapture: () -> any MicrophoneCapturing
     private var isChangingMicrophone = false
+    @ObservationIgnored private var audioChangeTask: Task<Void, Never>?
+    private var audioTeardownWaiters = 0
 
     init(
         speechVocabularySettings: SpeechVocabularySettings,
         engineSettings: EngineSettings? = nil,
         modelManager: ModelManager? = nil,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        makeSystemCapture: @escaping (
+            @escaping @Sendable ([Float], Double) -> Void,
+            @escaping @Sendable (Error) -> Void
+        ) -> any SystemAudioCapturing = { SystemAudioCaptureSCK(onAudio: $0, onError: $1) },
+        makeMicrophoneCapture: @escaping () -> any MicrophoneCapturing = { MicrophoneCapture() }
     ) {
         self.speechVocabularySettings = speechVocabularySettings
+        self.makeSystemCapture = makeSystemCapture
+        self.makeMicrophoneCapture = makeMicrophoneCapture
         self.defaults = defaults
         let resolvedSettings = engineSettings ?? EngineSettings(defaults: defaults)
         self.engineSettings = resolvedSettings
@@ -224,6 +236,9 @@ final class CaptureCoordinator {
 
     @discardableResult
     func pause(translationTimeout: Duration = .seconds(5)) async -> Bool {
+        audioTeardownWaiters += 1
+        defer { audioTeardownWaiters -= 1 }
+        await audioChangeTask?.value
         guard sessionState == .recording else { return false }
         freezeElapsedTime()
         if let id = activeRecordID { insights?.stopRecording(id) }
@@ -302,6 +317,9 @@ final class CaptureCoordinator {
     }
 
     func stop() async {
+        audioTeardownWaiters += 1
+        defer { audioTeardownWaiters -= 1 }
+        await audioChangeTask?.value
         guard sessionState.hasActiveSession, sessionState != .pausing, sessionState != .stopping else { return }
         if sessionStartedAt != nil { freezeElapsedTime() }
         if let id = activeRecordID { insights?.stopRecording(id) }
@@ -448,6 +466,9 @@ final class CaptureCoordinator {
     /// Returns `true` if state was persisted cleanly, `false` if saving failed.
     @discardableResult
     func prepareForTermination(timeout: Duration = .seconds(5)) async -> Bool {
+        audioTeardownWaiters += 1
+        defer { audioTeardownWaiters -= 1 }
+        await audioChangeTask?.value
         switch sessionState {
         case .recording:
             return await pause(translationTimeout: timeout)
@@ -547,24 +568,7 @@ final class CaptureCoordinator {
 
         let sourceMode = engineSettings.audioSource
         if sourceMode.includesSystemAudio {
-            let feed = try await localPipeline.openSystemChannel()
-            let capture = SystemAudioCaptureSCK(
-                onAudio: { samples, rate in
-                    feed.send(samples, sampleRate: rate)
-                },
-                onError: { [weak self] error in
-                    Task { @MainActor in
-                        await self?.handleCaptureError(error, isSystem: true, sessionID: expectedSessionID)
-                    }
-                }
-            )
-            systemCapture = capture
-            try await capture.start()
-            guard expectedSessionID == sessionID, sessionState == .starting else {
-                await capture.stop()
-                await localPipeline.abort()
-                throw CancellationError()
-            }
+            try await startSystemCapture(pipeline: localPipeline, sessionID: expectedSessionID)
         }
 
         if Self.shouldOpenMicrophone(sourceMode: sourceMode, captionMyMic: captionMyMic) {
@@ -586,19 +590,57 @@ final class CaptureCoordinator {
         }
     }
 
+    private func startSystemCapture(
+        pipeline: LocalSpeechPipeline,
+        sessionID expectedSessionID: UUID
+    ) async throws {
+        guard systemCapture == nil else { return }
+        let feed = try await pipeline.openSystemChannel()
+        let captureID = UUID()
+        systemCaptureID = captureID
+        let capture = makeSystemCapture(
+            { samples, rate in feed.send(samples, sampleRate: rate) },
+            { [weak self] error in
+                Task { @MainActor in
+                    await self?.handleCaptureError(
+                        error, isSystem: true, sessionID: expectedSessionID, captureID: captureID
+                    )
+                }
+            }
+        )
+        systemCapture = capture
+        do {
+            try await capture.start()
+            guard expectedSessionID == sessionID,
+                  sessionState == .starting || sessionState == .recording else {
+                throw CancellationError()
+            }
+        } catch {
+            systemCaptureID = nil
+            await capture.stop()
+            if systemCapture === capture { systemCapture = nil }
+            await pipeline.closeSystemChannel()
+            throw error
+        }
+    }
+
     private func startMicrophoneCapture(
         pipeline: LocalSpeechPipeline,
         sessionID expectedSessionID: UUID
     ) async throws {
         guard microphoneCapture == nil else { return }
         let feed = try await pipeline.openMicrophoneChannel()
-        let capture = MicrophoneCapture()
+        let captureID = UUID()
+        microphoneCaptureID = captureID
+        let capture = makeMicrophoneCapture()
         capture.onAudio = { samples, rate in
             feed.send(samples, sampleRate: rate)
         }
         capture.onError = { [weak self] error in
             Task { @MainActor in
-                await self?.handleCaptureError(error, isSystem: false, sessionID: expectedSessionID)
+                await self?.handleCaptureError(
+                    error, isSystem: false, sessionID: expectedSessionID, captureID: captureID
+                )
             }
         }
         microphoneCapture = capture
@@ -610,6 +652,7 @@ final class CaptureCoordinator {
                 throw CancellationError()
             }
         } catch {
+            microphoneCaptureID = nil
             capture.stop()
             if microphoneCapture === capture { microphoneCapture = nil }
             await pipeline.closeMicrophoneChannel()
@@ -624,6 +667,8 @@ final class CaptureCoordinator {
         autosaveTask?.cancel()
         autosaveTask = nil
 
+        systemCaptureID = nil
+        microphoneCaptureID = nil
         if let systemCapture { await systemCapture.stop() }
         microphoneCapture?.stop()
         self.systemCapture = nil
@@ -644,6 +689,8 @@ final class CaptureCoordinator {
         autosaveTask?.cancel()
         autosaveTask = nil
 
+        systemCaptureID = nil
+        microphoneCaptureID = nil
         if let systemCapture { await systemCapture.stop() }
         microphoneCapture?.stop()
         self.systemCapture = nil
@@ -655,10 +702,61 @@ final class CaptureCoordinator {
     }
 
     private func stopMicrophoneCapture() async {
+        microphoneCaptureID = nil
         let capture = microphoneCapture
         microphoneCapture = nil
         capture?.stop()
         await pipeline?.closeMicrophoneChannel()
+    }
+
+    /// Commits the preference only after the new input starts, so failure leaves the old input live.
+    func setAudioSource(_ newSource: AudioSourceMode) async {
+        guard canSwitchAudioSource, newSource != audioSource else { return }
+        let previousSource = audioSource
+        let nextMicEnabled = newSource.includesMicrophone
+            && (previousSource == .system || captionMyMic)
+        guard sessionState == .recording, let pipeline else {
+            engineSettings.audioSource = newSource
+            captionMyMic = nextMicEnabled
+            modelManager.refreshStatus()
+            return
+        }
+        isSwitchingAudioSource = true
+        let expectedSessionID = sessionID
+        let task = Task { @MainActor in
+            defer { isSwitchingAudioSource = false }
+            do {
+                var speakerLabelsAvailable = true
+                if newSource.includesSystemAudio && !previousSource.includesSystemAudio {
+                    speakerLabelsAvailable = try await pipeline.prepareSystemDiarization(
+                        enabled: engineSettings.speakerLabelsEnabled
+                    )
+                    try await startSystemCapture(pipeline: pipeline, sessionID: expectedSessionID)
+                }
+                if nextMicEnabled && !captionMyMic {
+                    try await startMicrophoneCapture(pipeline: pipeline, sessionID: expectedSessionID)
+                }
+                if previousSource.includesSystemAudio && !newSource.includesSystemAudio {
+                    systemCaptureID = nil
+                    await systemCapture?.stop()
+                    systemCapture = nil
+                    await pipeline.closeSystemChannel()
+                }
+                if captionMyMic && !nextMicEnabled { await stopMicrophoneCapture() }
+                engineSettings.audioSource = newSource
+                captionMyMic = nextMicEnabled
+                modelManager.refreshStatus()
+                statusMessage = listeningStatusText()
+                if !speakerLabelsAvailable {
+                    statusMessage += " " + String(localized: "Speaker labels need the TitaNet model. Download it in Settings › Models.")
+                }
+            } catch {
+                statusMessage = String(localized: "Could not switch audio source: \(error.localizedDescription)")
+            }
+        }
+        audioChangeTask = task
+        await task.value
+        if audioChangeTask == task { audioChangeTask = nil }
     }
 
     func setCaptionMyMic(_ enabled: Bool) async {
@@ -666,9 +764,18 @@ final class CaptureCoordinator {
             captionMyMic = false
             return
         }
-        guard enabled != captionMyMic, !isChangingMicrophone else { return }
+        guard enabled != captionMyMic, canSwitchAudioSource else { return }
         isChangingMicrophone = true
-        defer { isChangingMicrophone = false }
+        let task = Task { @MainActor in
+            defer { isChangingMicrophone = false }
+            await changeMicrophoneEnabled(enabled)
+        }
+        audioChangeTask = task
+        await task.value
+        if audioChangeTask == task { audioChangeTask = nil }
+    }
+
+    private func changeMicrophoneEnabled(_ enabled: Bool) async {
         captionMyMic = enabled
         guard sessionState == .recording, let pipeline else { return }
         if enabled {
@@ -697,6 +804,7 @@ final class CaptureCoordinator {
 
     /// Hot-switch microphone input device without interrupting the active meeting.
     func selectMicrophoneDevice(uid: String) {
+        guard canSwitchAudioSource else { return }
         engineSettings.microphoneDeviceUID = uid
         guard sessionState == .recording, let microphoneCapture else { return }
         do {
@@ -723,16 +831,18 @@ final class CaptureCoordinator {
     private func handleCaptureError(
         _ error: Error,
         isSystem: Bool,
-        sessionID expectedSessionID: UUID
+        sessionID expectedSessionID: UUID,
+        captureID: UUID
     ) async {
+        await audioChangeTask?.value
         guard sessionID == expectedSessionID else { return }
+        guard captureID == (isSystem ? systemCaptureID : microphoneCaptureID) else { return }
         guard sessionState == .recording || sessionState == .starting else { return }
         if isSystem {
             statusMessage = String(localized: "System audio error: \(error.localizedDescription)")
         } else {
+            await setCaptionMyMic(false)
             statusMessage = String(localized: "Microphone error; microphone captions stopped: \(error.localizedDescription)")
-            captionMyMic = false
-            await stopMicrophoneCapture()
         }
     }
 

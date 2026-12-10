@@ -20,7 +20,7 @@ enum AudioSourceMode: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .system: String(localized: "System Audio")
         case .microphone: String(localized: "Microphone")
-        case .both: String(localized: "System + Microphone")
+        case .both: String(localized: "Both")
         }
     }
 }

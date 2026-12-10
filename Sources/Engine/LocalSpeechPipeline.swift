@@ -34,7 +34,7 @@ struct LocalPipelineConfiguration: Sendable {
 /// Manages one audio channel (`system` or `microphone`) with its own `AudioResampler`,
 /// `SileroVADEngine`, `VadChunkedASR`, `SentenceTracker`, and (for system audio) provisional
 /// + final `SpeakerDiarizer` scheduling — all sharing one `ParakeetRecognizer` instance.
-private actor AudioChannelProcessor {
+actor AudioChannelProcessor {
     private static let sampleRate: Double = 16_000.0
     private static let recentCapacity = 5 * 16_000   // 5 s ring buffer for 1.5 s peek windows
     private static let peekWindowSamples = 24_000    // 1.5 s
@@ -64,8 +64,7 @@ private actor AudioChannelProcessor {
         vad: any VADEngine,
         recognizer: any OfflineASRRecognizer,
         vadConfig: VadChunkedConfig,
-        initialSegmentID: Int,
-        segmentIDStep: Int,
+        segmentIDAllocator: SentenceIDAllocator,
         idAllocator: SentenceIDAllocator,
         scheduler: TranslationScheduler,
         diarizer: SpeakerDiarizer?,
@@ -78,8 +77,7 @@ private actor AudioChannelProcessor {
             vad: vad,
             recognizer: recognizer,
             config: vadConfig,
-            initialSegmentID: initialSegmentID,
-            segmentIDStep: segmentIDStep,
+            segmentIDAllocator: segmentIDAllocator,
             clockOriginOffsetSeconds: captureClock.baseOffsetSeconds
         )
         self.sentenceTracker = SentenceTracker(maxWords: 40, allocator: idAllocator)
@@ -251,8 +249,7 @@ actor LocalSpeechPipeline {
     private var microphoneFeed: AudioChannelFeed?
     private var microphoneTask: Task<Void, Never>?
     private var microphoneProcessor: AudioChannelProcessor?
-    private let initialSystemSegmentID: Int
-    private var nextMicSegmentID: Int
+    private let segmentIDAllocator: SentenceIDAllocator
     private var latestVocabulary: [String]
 
     private var isStarted = false
@@ -268,11 +265,8 @@ actor LocalSpeechPipeline {
         self.onStatus = onStatus
         self.onBoardPublish = onBoardPublish
         self.latestVocabulary = config.vocabulary
-        // Keep post-resume segment IDs strictly above every restored segment ID (even=system, odd=mic).
         let maxRestored = config.restoredSections.compactMap(\.segmentID).max() ?? -2
-        let baseEven = max(0, ((maxRestored + 2) / 2) * 2)
-        self.initialSystemSegmentID = baseEven
-        self.nextMicSegmentID = baseEven + 1
+        self.segmentIDAllocator = SentenceIDAllocator(startingAt: max(0, maxRestored + 1))
     }
 
     var activeVocabulary: [String] { latestVocabulary }
@@ -428,6 +422,7 @@ actor LocalSpeechPipeline {
     }
 
     func openSystemChannel() throws -> AudioChannelFeed {
+        if let systemFeed { return systemFeed }
         guard let recognizer, let idAllocator, let scheduler else {
             throw SherpaEngineError.initializationFailed("Pipeline not started")
         }
@@ -444,8 +439,7 @@ actor LocalSpeechPipeline {
             vad: vad,
             recognizer: recognizer,
             vadConfig: config.vadChunkedConfig,
-            initialSegmentID: initialSystemSegmentID,
-            segmentIDStep: 2,
+            segmentIDAllocator: segmentIDAllocator,
             idAllocator: idAllocator,
             scheduler: scheduler,
             diarizer: diarizer,
@@ -468,6 +462,7 @@ actor LocalSpeechPipeline {
     }
 
     func openMicrophoneChannel() throws -> AudioChannelFeed {
+        if let microphoneFeed { return microphoneFeed }
         guard let recognizer, let idAllocator, let scheduler else {
             throw SherpaEngineError.initializationFailed("Pipeline not started")
         }
@@ -478,16 +473,13 @@ actor LocalSpeechPipeline {
             minSilenceSeconds: config.vadMinSilenceSeconds,
             powerSaving: config.powerSavingMode
         )
-        let startSegID = nextMicSegmentID
-        nextMicSegmentID += 10_000
         let processor = AudioChannelProcessor(
             defaultSpeaker: .mine,
             captureClock: config.captureClock,
             vad: vad,
             recognizer: recognizer,
             vadConfig: config.vadChunkedConfig,
-            initialSegmentID: startSegID,
-            segmentIDStep: 2,
+            segmentIDAllocator: segmentIDAllocator,
             idAllocator: idAllocator,
             scheduler: scheduler,
             diarizer: nil,
@@ -507,6 +499,34 @@ actor LocalSpeechPipeline {
             await processor.flush()
         }
         return feed
+    }
+
+    /// Loads only the optional speaker model; recognition and translation remain warm.
+    func prepareSystemDiarization(enabled: Bool) throws -> Bool {
+        guard enabled, diarizer == nil else { return true }
+        let url = config.modelsDirectoryURL.appending(path: ModelManifest.titanetFilename)
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        let embedder = try TitaNetEmbedder(
+            modelURL: url, numThreads: 2, powerSaving: config.powerSavingMode
+        )
+        let tracker = config.initialSpeakerTracker?.updatingConfig(config.speakerTrackerConfig)
+            ?? SpeakerTracker(
+                config: config.speakerTrackerConfig,
+                startingSpeakerNumber: SpeakerTracker.highestRemoteSpeakerNumber(in: config.restoredSections)
+            )
+        diarizer = SpeakerDiarizer(
+            embedder: embedder, config: config.speakerTrackerConfig, initialTracker: tracker
+        )
+        return true
+    }
+
+    func closeSystemChannel() async {
+        systemFeed?.finish()
+        systemFeed = nil
+        await systemTask?.value
+        systemTask = nil
+        systemProcessor = nil
+        await scheduler?.publishNow()
     }
 
     func closeMicrophoneChannel() async {

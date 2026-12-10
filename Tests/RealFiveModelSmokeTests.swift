@@ -5,6 +5,54 @@ import XCTest
 
 @MainActor
 final class RealFiveModelSmokeTests: XCTestCase {
+    func testChannelHotSwitchKeepsRealTranslationServerWarm() async throws {
+        guard ProcessInfo.processInfo.environment["SAMEWAVE_RUN_REAL_SMOKE"] == "1" else {
+            throw XCTSkip("Set SAMEWAVE_RUN_REAL_SMOKE=1 to verify warm models across source switches.")
+        }
+        let manager = LlamaServerManager()
+        let pipeline = LocalSpeechPipeline(
+            config: LocalPipelineConfiguration(
+                modelsDirectoryURL: EngineSettings.defaultModelsDirectoryURL,
+                translateToChinese: true, draftTranslationEnabled: true,
+                commitModelFilename: ModelManifest.qwenFilename, needsDiarization: false,
+                speakerTrackerConfig: SpeakerTrackerConfig(), initialSpeakerTracker: nil,
+                vadChunkedConfig: VadChunkedConfig(), vadMinSilenceSeconds: 0.65,
+                translationSchedulerConfig: TranslationSchedulerConfig(),
+                powerSavingMode: false, latencyEventLogEnabled: false, vocabulary: [],
+                captureClock: MeetingCaptureClock(baseOffsetSeconds: 45),
+                initialNextSentenceID: 0, restoredSections: []
+            ), llamaManager: manager, onStatus: { _ in }, onBoardPublish: { _ in }
+        )
+        do {
+            try await pipeline.start()
+            let startedPort = await manager.currentPort
+            let port = try XCTUnwrap(startedPort)
+            _ = try await pipeline.openMicrophoneChannel()
+            let loaded = try await pipeline.prepareSystemDiarization(enabled: true)
+            XCTAssertTrue(loaded)
+            _ = try await pipeline.openSystemChannel()
+            for _ in 0..<3 {
+                await pipeline.closeMicrophoneChannel()
+                _ = try await pipeline.openMicrophoneChannel()
+                await pipeline.closeSystemChannel()
+                _ = try await pipeline.openSystemChannel()
+                let activePort = await manager.currentPort
+                XCTAssertEqual(activePort, port)
+                let healthy = await LlamaServerManager.isHealthy(port: port)
+                XCTAssertTrue(healthy)
+            }
+            await pipeline.updateVocabulary(["SameWave"])
+            let result = await pipeline.finishAndStop()
+            XCTAssertTrue(result.translationsDone)
+            XCTAssertNotNil(result.speakerTracker)
+            let stoppedPort = await manager.currentPort
+            XCTAssertNil(stoppedPort)
+        } catch {
+            await pipeline.abort()
+            throw error
+        }
+    }
+
     struct FragmentReplay {
         let index: Int
         let source: String

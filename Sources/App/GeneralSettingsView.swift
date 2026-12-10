@@ -45,6 +45,11 @@ struct GeneralSettingsView: View {
                     }
                 }
                 .disabled(isSessionLocked)
+                .accessibilityIdentifier("settings.audioSource")
+
+                Text("Switch audio sources before or during a meeting, including while paused.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                 if engineSettings.audioSource.includesMicrophone {
                     HStack {
@@ -56,6 +61,8 @@ struct GeneralSettingsView: View {
                             ForEach(inputDevices) { device in
                                 Text(device.name).tag(device.uid)
                             }
+                            .disabled(isSessionLocked)
+                            .accessibilityIdentifier("settings.microphoneDevice")
                         }
                         Button {
                             refreshDevices()

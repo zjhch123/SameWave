@@ -101,11 +101,20 @@ enum AudioInputDeviceDiscovery {
     }
 }
 
+@MainActor
+protocol MicrophoneCapturing: AnyObject {
+    var onAudio: (@Sendable ([Float], Double) -> Void)? { get set }
+    var onError: (@Sendable (Error) -> Void)? { get set }
+    func start(deviceUID: String) async throws
+    func stop()
+    func switchDevice(uid: String) throws
+}
+
 /// Captures the user's own voice from either a user-selected input device UID or
 /// macOS's default input device through `AVAudioEngine`, emitting mono samples
 /// together with the format's sample rate.
 @MainActor
-final class MicrophoneCapture {
+final class MicrophoneCapture: MicrophoneCapturing {
 
     enum CaptureError: LocalizedError {
         case notAuthorized

@@ -104,6 +104,54 @@ private final class MockDownloadURLProtocol: URLProtocol {
 
 // MARK: - Deterministic Fakes
 
+@MainActor
+private final class SwitchSystemCapture: SystemAudioCapturing {
+    var isRunning = false
+    var failsToStart = false
+    func start() async throws {
+        if failsToStart { throw URLError(.noPermissionsToReadFile) }
+        isRunning = true
+    }
+    func stop() async { isRunning = false }
+}
+
+@MainActor
+private final class SwitchMicrophoneCapture: MicrophoneCapturing {
+    var onAudio: (@Sendable ([Float], Double) -> Void)?
+    var onError: (@Sendable (Error) -> Void)?
+    var isRunning = false
+    var failsToStart = false
+    var startGate: (() async -> Void)?
+    func start(deviceUID: String) async throws {
+        await startGate?()
+        if failsToStart { throw URLError(.noPermissionsToReadFile) }
+        isRunning = true
+    }
+    func stop() { isRunning = false }
+    func switchDevice(uid: String) throws {}
+}
+
+@MainActor
+private final class SourceSwitchGate {
+    private var entered = false
+    private var enteredContinuation: CheckedContinuation<Void, Never>?
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+    func enter() async {
+        entered = true
+        enteredContinuation?.resume()
+        enteredContinuation = nil
+        await withCheckedContinuation { releaseContinuation = $0 }
+    }
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { enteredContinuation = $0 }
+    }
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+}
+
 private actor FakeVADEngine: VADEngine {
     nonisolated let windowSize: Int
     nonisolated let minSilenceSeconds: Double
@@ -474,8 +522,6 @@ final class FiveModelPipelineTests: XCTestCase {
             vad: vad,
             recognizer: recognizer,
             config: config,
-            initialSegmentID: 0,
-            segmentIDStep: 2,
             clockOriginOffsetSeconds: 10.0
         )
 
@@ -1283,9 +1329,7 @@ final class FiveModelPipelineTests: XCTestCase {
         let asr = VadChunkedASR(
             vad: vad,
             recognizer: ScriptedASR(),
-            config: VadChunkedConfig(decodeIntervalSeconds: 0.4, maxSegmentSeconds: 20, agreementN: 1, prerollSeconds: 0.0, minCommitSeconds: 0.2),
-            initialSegmentID: 0,
-            segmentIDStep: 2
+            config: VadChunkedConfig(decodeIntervalSeconds: 0.4, maxSegmentSeconds: 20, agreementN: 1, prerollSeconds: 0.0, minCommitSeconds: 0.2)
         )
         var tracker = SentenceTracker(maxWords: 40)
         let scheduler = TranslationScheduler(draft: nil, llm: nil, translateEnabled: false, publishInterval: .zero)
@@ -1648,6 +1692,249 @@ final class FiveModelPipelineTests: XCTestCase {
         XCTAssertEqual(clock.wallDate(forMeetingSeconds: 17.0).timeIntervalSince(baseWall), 5.0, accuracy: 0.01)
     }
 
+    func testChannelCloseFlushesTailAndReopenSharesClockAndMonotonicSegmentIDs() async throws {
+        let scheduler = TranslationScheduler(draft: nil, llm: nil, translateEnabled: false)
+        let segments = SentenceIDAllocator(startingAt: 50)
+        let sentences = SentenceIDAllocator()
+        let recognizer = ScriptedRecognizer(outputs: ["Preserve every spoken tail word."])
+        let clock = MeetingCaptureClock(baseOffsetSeconds: 80)
+        for (index, speaker) in [Speaker.remote, .mine, .remote, .mine].enumerated() {
+            let processor = AudioChannelProcessor(
+                defaultSpeaker: speaker, captureClock: clock,
+                vad: FakeVADEngine(speakingWindows: Array(repeating: true, count: 40)),
+                recognizer: recognizer, vadConfig: VadChunkedConfig(),
+                segmentIDAllocator: segments, idAllocator: sentences, scheduler: scheduler,
+                diarizer: nil, eventLog: nil
+            )
+            let end = 85.0 + Double(index) * 5
+            await processor.process(
+                rawSamples: Array(repeating: 0.1, count: 40 * 512),
+                inputSampleRate: 16_000, chunkEndSeconds: end
+            )
+            await processor.flush()
+            let snapshot = await scheduler.snapshot()
+            let sentence = try XCTUnwrap(snapshot.sentences.last)
+            XCTAssertEqual(sentence.sourceText, "Preserve every spoken tail word.")
+            XCTAssertEqual(sentence.segmentID, 50 + index)
+            XCTAssertEqual(sentence.startSeconds, end - 1.28, accuracy: 0.001)
+            XCTAssertEqual(sentence.endSeconds, end, accuracy: 0.001)
+        }
+        await scheduler.stop()
+    }
+
+    private func sourceSwitchCoordinator(
+        source: AudioSourceMode = .system,
+        models: URL = EngineSettings.defaultModelsDirectoryURL,
+        speakerLabels: Bool = false,
+        system: SwitchSystemCapture,
+        microphone: SwitchMicrophoneCapture
+    ) throws -> CaptureCoordinator {
+        guard FileManager.default.fileExists(atPath: models.appending(path: ModelManifest.parakeetEncoderRelativePath).path) else {
+            throw XCTSkip("Local Parakeet/Silero models are required for capture-boundary integration tests.")
+        }
+        let defaults = Phase2Fixture.defaults(self)
+        let settings = EngineSettings(defaults: defaults)
+        settings.translateToChinese = false
+        settings.audioSource = source
+        settings.speakerLabelsEnabled = speakerLabels
+        settings.modelsDirectoryPath = models.path
+        let coordinator = CaptureCoordinator(
+            speechVocabularySettings: SpeechVocabularySettings(defaults: defaults),
+            engineSettings: settings, defaults: defaults,
+            makeSystemCapture: { _, _ in system },
+            makeMicrophoneCapture: { microphone }
+        )
+        coordinator.history = try Phase2Fixture.history()
+        return coordinator
+    }
+
+    func testRecordingSourceSwitchMatrixAndMutePolicy() async throws {
+        let system = SwitchSystemCapture()
+        let microphone = SwitchMicrophoneCapture()
+        let coordinator = try sourceSwitchCoordinator(system: system, microphone: microphone)
+        await coordinator.startGlobal()
+        XCTAssertEqual(coordinator.sessionState, .recording, coordinator.statusMessage)
+        let meetingID = coordinator.activeRecordID
+        for mode in [AudioSourceMode.both, .system, .microphone, .system, .both, .microphone, .both] {
+            await coordinator.setAudioSource(mode)
+            XCTAssertEqual(coordinator.audioSource, mode)
+            XCTAssertEqual(system.isRunning, mode.includesSystemAudio)
+            XCTAssertEqual(microphone.isRunning, mode.includesMicrophone)
+            XCTAssertEqual(coordinator.captionMyMic, mode.includesMicrophone)
+            XCTAssertEqual(coordinator.sessionState, .recording)
+            XCTAssertEqual(coordinator.activeRecordID, meetingID)
+        }
+        await coordinator.setCaptionMyMic(false)
+        await coordinator.setAudioSource(.microphone)
+        XCTAssertFalse(microphone.isRunning)
+        XCTAssertFalse(coordinator.captionMyMic)
+        XCTAssertEqual(coordinator.statusMessage, String(localized: "Microphone muted"))
+        await coordinator.setAudioSource(.both)
+        XCTAssertFalse(microphone.isRunning, "Both/Microphone transitions preserve explicit mute")
+        await coordinator.pause()
+        await coordinator.setAudioSource(.system)
+        await coordinator.setAudioSource(.microphone)
+        XCTAssertTrue(coordinator.captionMyMic)
+        XCTAssertFalse(microphone.isRunning, "Paused source changes cannot start capture")
+        await coordinator.setCaptionMyMic(false)
+        await coordinator.resume()
+        XCTAssertEqual(coordinator.sessionState, .recording)
+        XCTAssertFalse(microphone.isRunning, "Resume must preserve mute")
+        await coordinator.stop()
+    }
+
+    func testFailedSourceStartsPreservePreviousCaptureAndPreferences() async throws {
+        let system = SwitchSystemCapture()
+        let microphone = SwitchMicrophoneCapture()
+        let coordinator = try sourceSwitchCoordinator(system: system, microphone: microphone)
+        await coordinator.startGlobal()
+        microphone.failsToStart = true
+        for mode in [AudioSourceMode.both, .microphone] {
+            await coordinator.setAudioSource(mode)
+            XCTAssertEqual(coordinator.audioSource, .system)
+            XCTAssertFalse(coordinator.captionMyMic)
+            XCTAssertTrue(system.isRunning)
+            XCTAssertFalse(microphone.isRunning)
+            XCTAssertEqual(coordinator.sessionState, .recording)
+            XCTAssertTrue(coordinator.statusMessage.contains(URLError(.noPermissionsToReadFile).localizedDescription))
+        }
+        microphone.failsToStart = false
+        await coordinator.setAudioSource(.microphone)
+        system.failsToStart = true
+        for mode in [AudioSourceMode.system, .both] {
+            await coordinator.setAudioSource(mode)
+            XCTAssertEqual(coordinator.audioSource, .microphone)
+            XCTAssertTrue(coordinator.captionMyMic)
+            XCTAssertFalse(system.isRunning)
+            XCTAssertTrue(microphone.isRunning)
+            XCTAssertEqual(coordinator.sessionState, .recording)
+        }
+        await coordinator.stop()
+    }
+
+    func testMutedStartAndMuteTransitionWaitBeforePause() async throws {
+        for source in [AudioSourceMode.microphone, .both] {
+            let system = SwitchSystemCapture()
+            let microphone = SwitchMicrophoneCapture()
+            let coordinator = try sourceSwitchCoordinator(
+                source: source, system: system, microphone: microphone
+            )
+            await coordinator.setCaptionMyMic(false)
+            await coordinator.startGlobal()
+            XCTAssertEqual(coordinator.sessionState, .recording)
+            XCTAssertFalse(microphone.isRunning)
+            let gate = SourceSwitchGate()
+            microphone.startGate = { await gate.enter() }
+            let unmute = Task { await coordinator.setCaptionMyMic(true) }
+            await gate.waitUntilEntered()
+            XCTAssertFalse(coordinator.canSwitchAudioSource)
+            let pause = Task { await coordinator.pause() }
+            await Task.yield()
+            XCTAssertEqual(coordinator.sessionState, .recording)
+            gate.release()
+            await unmute.value
+            let saved = await pause.value
+            XCTAssertTrue(saved)
+            XCTAssertEqual(coordinator.sessionState, .paused)
+            XCTAssertFalse(microphone.isRunning)
+            XCTAssertFalse(system.isRunning)
+        }
+    }
+
+    func testRetiredMicrophoneErrorCannotMuteReopenedChannel() async throws {
+        let system = SwitchSystemCapture()
+        let microphone = SwitchMicrophoneCapture()
+        let coordinator = try sourceSwitchCoordinator(
+            source: .both, system: system, microphone: microphone
+        )
+        await coordinator.startGlobal()
+        let retiredError = try XCTUnwrap(microphone.onError)
+        await coordinator.setAudioSource(.system)
+        await coordinator.setAudioSource(.both)
+        retiredError(URLError(.unknown))
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertTrue(coordinator.captionMyMic)
+        XCTAssertTrue(microphone.isRunning)
+        XCTAssertEqual(coordinator.statusMessage, coordinator.listeningStatusText())
+        await coordinator.stop()
+    }
+
+    func testSwitchGateRejectsRapidChangesAndLifecycleWaits() async throws {
+        for action in ["pause", "stop", "quit"] {
+            let system = SwitchSystemCapture()
+            let microphone = SwitchMicrophoneCapture()
+            let coordinator = try sourceSwitchCoordinator(system: system, microphone: microphone)
+            await coordinator.startGlobal()
+            let gate = SourceSwitchGate()
+            microphone.startGate = { await gate.enter() }
+            let switching = Task { await coordinator.setAudioSource(.both) }
+            await gate.waitUntilEntered()
+            XCTAssertTrue(coordinator.isSwitchingAudioSource)
+            XCTAssertFalse(coordinator.canSwitchAudioSource)
+            await coordinator.setAudioSource(.microphone)
+            await coordinator.setCaptionMyMic(true)
+            XCTAssertEqual(coordinator.audioSource, .system)
+            let teardown = Task {
+                if action == "pause" { _ = await coordinator.pause() }
+                else if action == "stop" { await coordinator.stop() }
+                else { _ = await coordinator.prepareForTermination() }
+            }
+            await Task.yield()
+            XCTAssertEqual(coordinator.sessionState, .recording, "Teardown must wait for capture startup")
+            XCTAssertTrue(system.isRunning)
+            gate.release()
+            await switching.value
+            await teardown.value
+            XCTAssertEqual(coordinator.sessionState, action == "stop" ? .idle : .paused)
+            XCTAssertFalse(coordinator.isSwitchingAudioSource)
+            XCTAssertFalse(system.isRunning)
+            XCTAssertFalse(microphone.isRunning)
+        }
+    }
+
+    func testMicrophoneStartedSessionLoadsSpeakerModelOnDemandOrContinuesWithoutIt() async throws {
+        let models = EngineSettings.defaultModelsDirectoryURL
+        guard FileManager.default.fileExists(atPath: models.appending(path: ModelManifest.titanetFilename).path) else {
+            throw XCTSkip("Local TitaNet model is required for on-demand loading integration.")
+        }
+        for missing in [false, true] {
+            let directory = FileManager.default.temporaryDirectory.appending(path: "SourceSwitchModels-\(UUID())")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+            for name in [ModelManifest.sileroVADFilename, ModelManifest.parakeetDir]
+                + (missing ? [] : [ModelManifest.titanetFilename]) {
+                if name == ModelManifest.parakeetDir {
+                    try FileManager.default.createSymbolicLink(
+                        at: directory.appending(path: name), withDestinationURL: models.appending(path: name)
+                    )
+                } else {
+                    try FileManager.default.copyItem(
+                        at: models.appending(path: name), to: directory.appending(path: name)
+                    )
+                }
+            }
+            let system = SwitchSystemCapture()
+            let microphone = SwitchMicrophoneCapture()
+            let coordinator = try sourceSwitchCoordinator(
+                source: .microphone, models: directory, speakerLabels: true,
+                system: system, microphone: microphone
+            )
+            await coordinator.startGlobal()
+            XCTAssertEqual(coordinator.sessionState, .recording, coordinator.statusMessage)
+            for mode in [AudioSourceMode.system, .microphone, .both] {
+                await coordinator.setAudioSource(mode)
+                XCTAssertEqual(coordinator.audioSource, mode)
+                XCTAssertEqual(coordinator.sessionState, .recording)
+                XCTAssertEqual(system.isRunning, mode.includesSystemAudio)
+                if missing && mode.includesSystemAudio {
+                    XCTAssertTrue(coordinator.statusMessage.contains("TitaNet"))
+                }
+            }
+            await coordinator.pause()
+            XCTAssertEqual(coordinator.meetingSpeakerTracker != nil, !missing)
+        }
+    }
+
     func testMicrophoneOnlyModeRespectsMuteAndSkipsTitaNetRequirement() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "MicModeTest-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1668,7 +1955,7 @@ final class FiveModelPipelineTests: XCTestCase {
         )
 
         // Switching to .microphone with speakerLabelsEnabled == true must NOT require TitaNet!
-        coordinator.audioSource = .microphone
+        await coordinator.setAudioSource(.microphone)
         XCTAssertFalse(settings.needsDiarization)
         XCTAssertEqual(Set(modelManager.missingRequiredGroups.map(\.group)), [.sileroVAD, .parakeet])
 
@@ -1680,11 +1967,11 @@ final class FiveModelPipelineTests: XCTestCase {
         XCTAssertEqual(coordinator.listeningStatusText(), String(localized: "Microphone muted"))
 
         // Switching to .system blocks mic toggle everywhere; switching back to .both re-enables mic.
-        coordinator.audioSource = .system
+        await coordinator.setAudioSource(.system)
         XCTAssertFalse(coordinator.captionMyMic)
         await coordinator.setCaptionMyMic(true)
         XCTAssertFalse(coordinator.captionMyMic, "System-only mode must block enabling microphone")
-        coordinator.audioSource = .both
+        await coordinator.setAudioSource(.both)
         XCTAssertTrue(coordinator.captionMyMic, "Switching System -> Both while idle must restore captionMyMic")
         XCTAssertTrue(settings.needsDiarization)
     }

@@ -356,7 +356,7 @@ private struct MissingModelsBanner: View {
     }
 }
 
-private struct MeetingControlDock: View {
+struct MeetingControlDock: View {
     let coordinator: CaptureCoordinator
     @Environment(FloatingSubtitlePanelController.self) private var floatingSubtitles: FloatingSubtitlePanelController?
 
@@ -424,24 +424,23 @@ private struct MeetingControlDock: View {
             .help(String(localized: "Toggle English to Simplified Chinese translation"))
             .accessibilityLabel(String(localized: "Translate to Chinese"))
             .accessibilityValue(coordinator.translateToChinese ? String(localized: "On") : String(localized: "Off"))
+            .accessibilityIdentifier("meeting.translation")
 
             Menu {
-                ForEach(AudioSourceMode.allCases) { mode in
-                    Button {
-                        coordinator.audioSource = mode
-                    } label: {
-                        HStack {
-                            Text(mode.localizedLabel)
-                            if coordinator.audioSource == mode {
-                                Image(systemName: "checkmark")
-                            }
-                        }
+                Picker("Audio Source", selection: Binding(
+                    get: { coordinator.audioSource },
+                    set: { mode in Task { await coordinator.setAudioSource(mode) } }
+                )) {
+                    ForEach(AudioSourceMode.allCases) { mode in
+                        Text(mode.localizedLabel).tag(mode)
                     }
                 }
             } label: {
                 HStack(spacing: 3) {
                     Image(systemName: audioSourceIcon)
                         .font(.system(size: 12.5, weight: .medium))
+                    Text(coordinator.audioSource.localizedLabel)
+                        .font(.system(size: 12, weight: .medium))
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(SameWaveColors.tertiaryText)
@@ -450,14 +449,16 @@ private struct MeetingControlDock: View {
                 .padding(.horizontal, 8)
                 .frame(height: 30)
                 .background(Capsule().fill(SameWaveColors.subtlePillFill))
+                .accessibilityElement(children: .combine)
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
-            .disabled(coordinator.isRunning)
+            .disabled(!coordinator.canSwitchAudioSource)
             .help(String(localized: "Audio Source: \(coordinator.audioSource.localizedLabel)"))
             .accessibilityLabel(String(localized: "Audio Source"))
             .accessibilityValue(coordinator.audioSource.localizedLabel)
+            .accessibilityIdentifier("meeting.audioSource")
         }
         .fixedSize()
     }
@@ -480,6 +481,8 @@ private struct MeetingControlDock: View {
                 ) {
                     Task { await coordinator.setCaptionMyMic(!coordinator.captionMyMic) }
                 }
+                .disabled(!coordinator.canSwitchAudioSource)
+                .accessibilityIdentifier("meeting.microphoneMute")
             }
 
             if let floatingSubtitles {
@@ -490,6 +493,7 @@ private struct MeetingControlDock: View {
                 ) {
                     floatingSubtitles.toggle()
                 }
+                .accessibilityIdentifier("meeting.floatingSubtitles")
             }
 
             divider
@@ -506,14 +510,17 @@ private struct MeetingControlDock: View {
                     }
                 }
                 .disabled(!coordinator.sessionState.acceptsCaptureControls)
+                .accessibilityIdentifier("meeting.pauseResume")
 
                 primaryButton(icon: "stop.fill", label: String(localized: "End"), color: SameWaveColors.danger) {
                     Task { await coordinator.stop() }
                 }
+                .accessibilityIdentifier("meeting.end")
             } else {
                 primaryButton(icon: "play.fill", label: String(localized: "Start"), color: SameWaveColors.accent) {
                     Task { await coordinator.startGlobal() }
                 }
+                .accessibilityIdentifier("meeting.start")
             }
         }
     }

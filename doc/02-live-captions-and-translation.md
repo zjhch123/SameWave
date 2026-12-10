@@ -4,7 +4,7 @@
 
 ## 1. Dual-channel audio & multi-speaker identity
 
-SameWave supports three selectable audio sources (**System Audio**, **Microphone**, **System + Microphone**), plus CoreAudio microphone device enumeration and hot switching.
+SameWave supports three selectable audio sources (**System Audio**, **Microphone**, **Both**), switchable before starting, while recording, and while paused from the main dock, floating controls, or Settings > General, plus CoreAudio microphone device enumeration and hot switching.
 
 | Input | Speaker identity | Capture | Recognition & Diarization |
 |---|---|---|---|
@@ -12,6 +12,10 @@ SameWave supports three selectable audio sources (**System Audio**, **Microphone
 | Microphone | Local speaker (`You`) | [`MicrophoneCapture`](../Sources/Capture/MicrophoneCapture.swift) | Own [`SileroVADEngine`](../Sources/Engine/SherpaOnnxWrappers.swift) + [`VadChunkedASR`](../Sources/Engine/VadChunkedASR.swift) (deterministic `You`, no diarization) |
 
 When both channels are active, both `VadChunkedASR` state machines share a **single loaded [`ParakeetRecognizer`](../Sources/Engine/SherpaOnnxWrappers.swift)** actor instance (zero duplicate 630 MB model RAM) and a thread-safe [`SentenceIDAllocator`](../Sources/Engine/SentenceTracker.swift). Sentences from both channels interleave chronologically by true stream-clock speech start time.
+
+`LocalSpeechPipeline` opens and closes each channel independently. Closing finishes its sample feed, drains buffered audio, flushes the final VAD utterance through `TranslationScheduler`, and waits for its speaker jobs without stopping the other input or translation. Reopened inputs retain the original `MeetingCaptureClock`; a separate shared monotonic segment allocator issues IDs at speech onset, strictly above restored segments, with no stride ranges or reopen collisions. Parakeet, Opus-MT, Qwen, and the meeting's speaker tracker stay loaded across source changes.
+
+A microphone-only start skips TitaNet. Adding system audio with Speaker Labels enabled loads the optional embedder on demand and retains existing meeting voiceprints. A missing TitaNet file does not prevent live capture: remote captions remain unassigned (`Speaker`), with a non-fatal download notice. Replacement capture starts before the old input is removed, so a permission or hardware failure closes only the failed replacement and leaves source preferences, mute, and the previous capture intact.
 
 ## 2. Audio capture & resampling
 

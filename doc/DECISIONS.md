@@ -16,6 +16,22 @@ Naming maintenance: historical project identifiers and file paths use current Sa
 
 ---
 
+<a id="dec-20261210-002"></a>
+## DEC-20261210-002: Transactional live audio-source switching within the warm pipeline
+
+- **Date:** 2026-12-10
+- **Status:** Accepted
+- **Scope:** Capture source changes, channel identity, lifecycle serialization, and optional diarization
+- **Context:** Audio Source was locked for active meetings; reopening channels reused segment IDs or reserved finite ID ranges. Rebuilding the entire pipeline would interrupt recognition, translation, and speaker identity merely to change a device.
+- **Decision:** Route all three native source controls through the coordinator. Keep the shared recognizer, translation scheduler/server, clock, and speaker tracker alive. Allocate segment IDs from a meeting-pipeline-wide counter at speech onset. Start a newly needed input before draining removed inputs, then commit source/mute preferences; failed starts retain the previous working input and preferences. Drain every removed channel through final ASR/translation dispatch. Source and mute transitions share a gate, and lifecycle teardown reserves the gate while awaiting them. Identify each capture instance so retired callbacks cannot stop reopened capture. Load TitaNet only when a microphone-started session first adds system audio with labels enabled; missing files produce a non-fatal notice.
+- **Rejected alternatives:** Restarting all models on each source change; finite per-reopen ID ranges; closing the working device before obtaining replacement permissions; allowing concurrent device/mute/teardown operations; requiring TitaNet for an otherwise valid live system-audio switch.
+- **Rationale/tradeoffs:** Starting first permits a brief overlap of independent physical inputs during a direct replacement, but avoids a failed switch leaving the meeting without its previously working capture. A missing optional speaker model sacrifices remote identity, not captions. Busy controls reject rapid repeated requests rather than building a stale selection queue.
+- **Impact:** Draft and paused changes update preferences without capture; live changes preserve model residency and acoustic time. System-only mode excludes microphone capture. Explicit System-to-Microphone/Both selection unmutes; Microphone/Both transitions preserve mute.
+- **Validation:** Capture-boundary integration tests cover all six live transitions, permission/hardware failure, optional TitaNet, mute/start/resume, retired callbacks, and Pause/End/Quit waiting; deterministic channel tests verify final tail words, shared timestamps, and reopened segment IDs. Real-model smoke verifies the translation server remains healthy on the same port across channel reopening; localized native rendering covers narrow/wide Light/Dark controls.
+- **Files:** `Sources/Meeting/CaptureCoordinator.swift`, `Sources/Engine/LocalSpeechPipeline.swift`, `Sources/Engine/VadChunkedASR.swift`, capture device boundaries, main/floating/settings controls, and corresponding pipeline/rendering/smoke tests.
+
+---
+
 <a id="dec-20261210-001"></a>
 ## DEC-20261210-001: Context-budgeted concurrent refinement and isolated short speech
 

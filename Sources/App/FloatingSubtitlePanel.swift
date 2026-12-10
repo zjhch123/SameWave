@@ -94,6 +94,7 @@ final class FloatingSubtitlePanelController {
             defer: false
         )
         panel.level = .floating
+        panel.title = String(localized: "Floating Subtitles")
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = settings.overlayOpacity > 0.05

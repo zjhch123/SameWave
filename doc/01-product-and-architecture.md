@@ -93,6 +93,8 @@ Turning off AI synchronously asks app assembly to cancel the coordinator’s ins
 
 `CaptureCoordinator` orchestrates runtime work; `CaptionStore` is the only write boundary for the live conversation model. SwiftUI views primarily read observable state and invoke coordinator actions.
 
+The main control dock, floating subtitle hover bar, and Settings > General all route Audio Source changes through `CaptureCoordinator.setAudioSource(_:)`. Draft and paused changes update preferences without opening devices. Recording changes open the replacement before draining removed inputs, retain the shared local model stack, and commit the source/mute state only after capture starts successfully. Source and mute transitions share a lifecycle gate; Pause, End, and Quit wait before tearing down capture. Transient lifecycle states disable source controls.
+
 ## 5. Layers and responsibilities
 
 ### 5.1 App assembly

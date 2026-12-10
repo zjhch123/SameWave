@@ -7,6 +7,59 @@ import XCTest
 
 @MainActor
 final class MainViewRenderingTests: XCTestCase {
+    func testAudioSourceControlsInDraftAndPausedLightAndDark() async throws {
+        let defaults = Phase2Fixture.defaults(self)
+        let settings = EngineSettings(defaults: defaults)
+        let vocabulary = SpeechVocabularySettings(defaults: defaults)
+        let coordinator = CaptureCoordinator(
+            speechVocabularySettings: vocabulary, engineSettings: settings, defaults: defaults
+        )
+        let history = try Phase2Fixture.history()
+        coordinator.history = history
+        await coordinator.startNewMeeting()
+        let aiSettings = AISettings(defaults: defaults)
+        let navigation = SettingsNavigation(
+            aiSettings: aiSettings, defaultInsights: coordinator.defaultInsights,
+            vocabularyEditor: VocabularyEditorStore(aiSettings: aiSettings, settings: vocabulary),
+            languageSettings: AppLanguageSettings(suiteName: "SourceSwitchRendering.\(UUID())"),
+            engineSettings: settings, coordinator: coordinator
+        )
+        let chinese = Bundle.main.preferredLocalizations.first == "zh-Hans"
+        let locale = chinese ? "zh" : "en"
+        for paused in [false, true] {
+            if paused {
+                let record = try XCTUnwrap(coordinator.workspaceRecord)
+                try history.setStatus(record, .paused)
+                let other = try history.createDraft()
+                await coordinator.loadSession(other)
+                await coordinator.loadSession(record)
+            }
+            XCTAssertTrue(coordinator.canSwitchAudioSource)
+            for mode in AudioSourceMode.allCases {
+                await coordinator.setAudioSource(mode)
+                for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                    let name = "source-switch-\(locale)-\(paused ? "paused" : "draft")-\(mode.rawValue)-\(theme)"
+                    let labels = chinese && mode == .both ? ["翻译为中文"] : [mode.localizedLabel]
+                    try await render(MeetingControlDock(coordinator: coordinator).padding(.top, 12),
+                        size: NSSize(width: 350, height: 110), name: "\(name)-dock",
+                        expectedLabels: labels, appearance: NSAppearance(named: appearance))
+                    try await render(MeetingControlDock(coordinator: coordinator).padding(.top, 12),
+                        size: NSSize(width: 620, height: 80), name: "\(name)-dock-wide",
+                        expectedLabels: labels, appearance: NSAppearance(named: appearance))
+                    try await render(FloatingSubtitleView(
+                        coordinator: coordinator, settings: settings,
+                        onApplyWindowBehavior: {}, onLockClickThrough: {},
+                        onReturnToMainWindow: {}, onClose: {}, previewHoverChrome: true
+                    ), size: NSSize(width: 440, height: 240), name: "\(name)-floating",
+                        appearance: NSAppearance(named: appearance))
+                }
+            }
+            try await render(SettingsView().environment(navigation),
+                size: NSSize(width: 600, height: 540), name: "source-switch-\(locale)-settings-\(paused)",
+                expectedLabels: chinese ? ["音频源"] : ["Audio Source"])
+        }
+    }
+
     func testLocalizedDefaultInsightsSettingsAndEditor() async throws {
         let defaults = Phase2Fixture.defaults(self)
         let aiSettings = AISettings(defaults: defaults)
@@ -1256,5 +1309,11 @@ final class MainViewRenderingTests: XCTestCase {
         let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         try data.write(to: root.appendingPathComponent(".build/\(name).png"))
+        if name.hasPrefix("source-switch-"),
+           ProcessInfo.processInfo.environment["SAMEWAVE_DUMP_SOURCE_SWITCH_AUDIT"] == "1" {
+            let directory = URL(filePath: "/tmp/samewave-source-switch-audit", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: directory.appending(path: "\(name).png"))
+        }
     }
 }

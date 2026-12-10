@@ -160,13 +160,10 @@ struct SettingsView: View {
                         settings: navigation.languageSettings,
                         aiController: navigation.aiController,
                         engineSettings: navigation.engineSettings,
-                        isSessionLocked: navigation.coordinator?.isRunning == true,
+                        isSessionLocked: navigation.coordinator?.canSwitchAudioSource != true,
                         onSelectAudioSource: { mode in
                             if let coordinator = navigation.coordinator {
-                                coordinator.audioSource = mode
-                            } else {
-                                navigation.engineSettings.audioSource = mode
-                                navigation.modelManager.refreshStatus()
+                                Task { await coordinator.setAudioSource(mode) }
                             }
                         },
                         onSelectMicrophoneDevice: { uid in

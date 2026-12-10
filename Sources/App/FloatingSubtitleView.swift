@@ -279,43 +279,75 @@ struct FloatingSubtitleView: View {
     private var topControlBar: some View {
         HStack(spacing: 6) {
             // Left: live status + timer or source badge
-            HStack(spacing: 6) {
-                if coordinator.isRunning {
-                    idleLiveIndicator
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        let seconds = max(0, Int(coordinator.elapsedSeconds))
-                        Text(String(format: "%02d:%02d:%02d", seconds / 3_600,
-                                    (seconds % 3_600) / 60, seconds % 60))
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(Color.white.opacity(0.88))
-                    }
-                    if coordinator.isPaused {
-                        Text("Paused")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    if coordinator.isRunning {
+                        idleLiveIndicator
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            let seconds = max(0, Int(coordinator.elapsedSeconds))
+                            Text(String(format: "%02d:%02d:%02d", seconds / 3_600,
+                                        (seconds % 3_600) / 60, seconds % 60))
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(Color.white.opacity(0.88))
+                        }
+                        if coordinator.isPaused {
+                            Text("Paused")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color(red: 0.980, green: 0.733, blue: 0.282))
+                        }
+                    } else {
+                        Image(systemName: audioSourceSymbol)
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Color(red: 0.980, green: 0.733, blue: 0.282))
+                            .foregroundStyle(Color.white.opacity(0.75))
+                        Text(coordinator.audioSource.localizedLabel)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.80))
+                            .lineLimit(1)
                     }
-                } else {
-                    Image(systemName: audioSourceSymbol)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.75))
-                    Text(coordinator.audioSource.localizedLabel)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.80))
-                        .lineLimit(1)
                 }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule()
+                        .fill(Color.black.opacity(0.42))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
+                )
+                .fixedSize()
+
+                idleLiveIndicator
+                    .padding(8)
+                    .background(Circle().fill(Color.black.opacity(0.42)))
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(
-                Capsule()
-                    .fill(Color.black.opacity(0.42))
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
-            )
 
             Spacer(minLength: 8)
 
             // Right: layout toggle + appearance + lock + session controls
             HStack(spacing: 4) {
+                Menu {
+                    Picker("Audio Source", selection: Binding(
+                        get: { coordinator.audioSource },
+                        set: { mode in Task { await coordinator.setAudioSource(mode) } }
+                    )) {
+                        ForEach(AudioSourceMode.allCases) { mode in
+                            Text(mode.localizedLabel).tag(mode)
+                        }
+                    }
+                } label: {
+                    Image(systemName: audioSourceSymbol)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.90))
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Color.white.opacity(0.11)))
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .disabled(!coordinator.canSwitchAudioSource)
+                .help(String(localized: "Audio Source: \(coordinator.audioSource.localizedLabel)"))
+                .accessibilityLabel("Audio Source")
+                .accessibilityValue(coordinator.audioSource.localizedLabel)
+                .accessibilityIdentifier("floating.audioSource")
+
                 if translationEnabled {
                     layoutTogglePill
                     barDivider
@@ -324,6 +356,7 @@ struct FloatingSubtitleView: View {
                 overlayIconButton("slider.horizontal.3", help: String(localized: "Subtitle Appearance")) {
                     showingAppearance.toggle()
                 }
+                .accessibilityIdentifier("floating.appearance")
                 .popover(isPresented: $showingAppearance, arrowEdge: .bottom) {
                     FloatingAppearancePopover(
                         settings: settings,
@@ -335,6 +368,7 @@ struct FloatingSubtitleView: View {
                 overlayIconButton("lock.fill", help: String(localized: "Lock Click-Through (⌘⇧L to Unlock)")) {
                     onLockClickThrough()
                 }
+                .accessibilityIdentifier("floating.lock")
 
                 barDivider
 
@@ -346,7 +380,8 @@ struct FloatingSubtitleView: View {
                     ) {
                         Task { await coordinator.setCaptionMyMic(!coordinator.captionMyMic) }
                     }
-                    .disabled(coordinator.isTransitioning)
+                    .disabled(!coordinator.canSwitchAudioSource)
+                    .accessibilityIdentifier("floating.microphoneMute")
                 }
 
                 if coordinator.isRunning {
@@ -360,6 +395,7 @@ struct FloatingSubtitleView: View {
                         }
                     }
                     .disabled(!coordinator.sessionState.acceptsCaptureControls)
+                    .accessibilityIdentifier("floating.pauseResume")
 
                     overlayIconButton(
                         "stop.fill",
@@ -369,6 +405,7 @@ struct FloatingSubtitleView: View {
                         Task { await coordinator.stop() }
                     }
                     .disabled(coordinator.isTransitioning)
+                    .accessibilityIdentifier("floating.end")
                 } else {
                     overlayIconButton(
                         "play.fill",
@@ -378,6 +415,7 @@ struct FloatingSubtitleView: View {
                         Task { await coordinator.startGlobal() }
                     }
                     .disabled(coordinator.isTransitioning)
+                    .accessibilityIdentifier("floating.start")
                 }
 
                 barDivider
@@ -385,10 +423,12 @@ struct FloatingSubtitleView: View {
                 overlayIconButton("macwindow", help: String(localized: "Show Main Window")) {
                     onReturnToMainWindow()
                 }
+                .accessibilityIdentifier("floating.mainWindow")
 
                 overlayIconButton("xmark", help: String(localized: "Close Floating Subtitles")) {
                     onClose()
                 }
+                .accessibilityIdentifier("floating.close")
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
@@ -397,6 +437,7 @@ struct FloatingSubtitleView: View {
                     .fill(Color.black.opacity(0.48))
                     .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
             )
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -433,6 +474,7 @@ struct FloatingSubtitleView: View {
         .buttonStyle(.plain)
         .help(help)
         .accessibilityLabel(help)
+        .accessibilityIdentifier("floating.layout.\(layout.rawValue)")
     }
 
     private var barDivider: some View {

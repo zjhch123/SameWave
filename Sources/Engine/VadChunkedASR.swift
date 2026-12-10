@@ -83,7 +83,7 @@ actor VadChunkedASR {
     private let maxSegmentSamples: Int
     private let adaptiveInterval: Bool
     private let prerollWindows: Int
-    private let segmentIDStep: Int
+    private let segmentIDAllocator: SentenceIDAllocator
     private let clockOriginOffsetSeconds: Double
 
     /// Minimum samples before next re-decode (`1.5 * lastDecodeElapsed * 16000`), preventing backlog.
@@ -94,21 +94,19 @@ actor VadChunkedASR {
     private var speech: [Float] = []
     private var sinceDecodeSamples = 0
     private var inSpeech = false
-    private var nextSegmentID: Int
+    private var currentSegmentID: Int?
     private var processedSamples = 0
     private var currentStreamSeconds: Double
     private var segmentStartSeconds: Double
 
     /// - Parameters:
-    ///   - initialSegmentID: First segment ID allocated by this channel (use 0 / 1 with step 2 to keep channels disjoint).
-    ///   - segmentIDStep: Stride between consecutive segment IDs allocated by this channel.
+    ///   - segmentIDAllocator: Shared across all channels and reopenings in the meeting pipeline.
     ///   - clockOriginOffsetSeconds: Stream clock offset in seconds (e.g., elapsed meeting seconds at channel start).
     init(
         vad: any VADEngine,
         recognizer: any OfflineASRRecognizer,
         config: VadChunkedConfig = VadChunkedConfig(),
-        initialSegmentID: Int = 0,
-        segmentIDStep: Int = 1,
+        segmentIDAllocator: SentenceIDAllocator = SentenceIDAllocator(),
         clockOriginOffsetSeconds: Double = 0.0
     ) {
         self.vad = vad
@@ -121,8 +119,7 @@ actor VadChunkedASR {
         let window = max(1, vad.windowSize)
         self.prerollWindows = max(1, (prerollSamples + window - 1) / window)
         self.stabilizer = HypothesisStabilizer(agreementN: config.agreementN)
-        self.nextSegmentID = initialSegmentID
-        self.segmentIDStep = max(1, segmentIDStep)
+        self.segmentIDAllocator = segmentIDAllocator
         self.clockOriginOffsetSeconds = clockOriginOffsetSeconds
         self.currentStreamSeconds = clockOriginOffsetSeconds
         self.segmentStartSeconds = clockOriginOffsetSeconds
@@ -217,6 +214,7 @@ actor VadChunkedASR {
 
         if speaking || inSpeech {
             if !inSpeech {
+                _ = activeSegmentID()
                 inSpeech = true
                 segmentStartSeconds = windowStartSeconds
                 speech = preroll.flatMap { $0 }
@@ -265,7 +263,7 @@ actor VadChunkedASR {
             if let stabilized = stabilizer.update(text, allowCommit: allowCommit),
                !stabilized.committed.isEmpty || !stabilized.tentative.isEmpty {
                 updates.append(ASRUpdate(
-                    segmentID: nextSegmentID,
+                    segmentID: activeSegmentID(),
                     committed: stabilized.committed,
                     tentative: stabilized.tentative,
                     isFinal: false,
@@ -285,8 +283,8 @@ actor VadChunkedASR {
         let start = segmentStartSeconds
         let silence = afterSilence ? vad.minSilenceSeconds : 0.0
         let end = max(start, currentStreamSeconds - silence)
-        let id = nextSegmentID
-        nextSegmentID += segmentIDStep
+        let id = activeSegmentID()
+        currentSegmentID = nil
         inSpeech = false
         speech.removeAll()
         sinceDecodeSamples = 0
@@ -300,5 +298,12 @@ actor VadChunkedASR {
             startSeconds: start,
             endSeconds: end
         )
+    }
+
+    private func activeSegmentID() -> Int {
+        if let currentSegmentID { return currentSegmentID }
+        let id = segmentIDAllocator.allocate()
+        currentSegmentID = id
+        return id
     }
 }
