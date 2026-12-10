@@ -40,8 +40,7 @@ enum SentenceEvent: Equatable, Sendable {
     }
 }
 
-/// Thread-safe monotonic sentence ID allocator shared across dual channels (system audio + mic)
-/// so their `sid`s never collide.
+/// Thread-safe monotonic IDs shared across channels. Sentences and VAD segments use separate instances.
 final class SentenceIDAllocator: Sendable {
     private let state: OSAllocatedUnfairLock<Int>
 

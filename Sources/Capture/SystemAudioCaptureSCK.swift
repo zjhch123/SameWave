@@ -3,11 +3,17 @@ import CoreMedia
 import Foundation
 import ScreenCaptureKit
 
+@MainActor
+protocol SystemAudioCapturing: AnyObject {
+    func start() async throws
+    func stop() async
+}
+
 /// Captures other participants' system audio through ScreenCaptureKit. The stream
 /// emits 16 kHz mono samples and excludes this process to avoid self-capture.
 @available(macOS 13.0, *)
 @MainActor
-final class SystemAudioCaptureSCK: NSObject, SCStreamDelegate, SCStreamOutput {
+final class SystemAudioCaptureSCK: NSObject, SCStreamDelegate, SCStreamOutput, SystemAudioCapturing {
 
     enum CaptureError: Error, LocalizedError {
         case permissionDenied

@@ -4,31 +4,43 @@ struct MainView: View {
     @Bindable var coordinator: CaptureCoordinator
 
     @State private var sidebarOpen = true
-    @AppStorage("inspectorWidth") private var inspectorWidth: Double = 280
+    @AppStorage("inspectorOpen") private var inspectorOpen = true
+    @AppStorage("inspectorWidth") private var inspectorWidth: Double = 296
 
     var body: some View {
         HStack(spacing: 0) {
             if sidebarOpen {
                 MeetingSidebar(coordinator: coordinator, selectedRecord: $coordinator.selectedHistoryRecord)
-                    .frame(width: 240)
+                    .frame(width: 248)
                     .transition(.move(edge: .leading).combined(with: .opacity))
             }
 
             MeetingStage(
                 coordinator: coordinator,
                 sidebarOpen: $sidebarOpen,
+                inspectorOpen: $inspectorOpen,
                 selectedRecord: $coordinator.selectedHistoryRecord
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            InspectorResizeHandle(width: $inspectorWidth, minWidth: 240, maxWidth: 620)
-            InsightInspector(coordinator: coordinator)
-                .frame(width: inspectorWidth)
+            if inspectorOpen {
+                Color.clear.frame(width: 1)
+                InsightInspector(coordinator: coordinator)
+                    .frame(width: inspectorWidth)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if inspectorOpen {
+                InspectorResizeHandle(width: $inspectorWidth, minWidth: 248, maxWidth: 620)
+                    .offset(x: -inspectorWidth + 6)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(CaptionsView.bg)
+        .background(SameWaveColors.canvas)
         .ignoresSafeArea(.container, edges: .top)
-        .animation(.easeOut(duration: 0.22), value: sidebarOpen)
+        .animation(.easeOut(duration: 0.2), value: sidebarOpen)
+        .animation(.easeOut(duration: 0.2), value: inspectorOpen)
     }
 }
 
@@ -37,14 +49,23 @@ struct InspectorResizeHandle: View {
     let minWidth: Double
     let maxWidth: Double
     @State private var startWidth: Double?
+    @State private var isHovering = false
 
     var body: some View {
-        Rectangle()
-            .fill(CaptionsView.borderSoft)
-            .frame(width: 1)
+        Color.clear
+            .frame(width: 10)
             .frame(maxHeight: .infinity)
-            .overlay(Color.clear.frame(width: 10).contentShape(Rectangle()))
+            .contentShape(Rectangle())
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(isHovering || startWidth != nil ? SameWaveColors.accent.opacity(0.45) : SameWaveColors.borderSubtle)
+                    .frame(width: isHovering || startWidth != nil ? 2 : 1)
+                    .offset(x: isHovering || startWidth != nil ? 2.5 : 3)
+                    .allowsHitTesting(false)
+            }
             .onHover { isInside in
+                guard isHovering != isInside else { return }
+                isHovering = isInside
                 if isInside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
             }
             .gesture(
@@ -56,5 +77,11 @@ struct InspectorResizeHandle: View {
                     }
                     .onEnded { _ in startWidth = nil }
             )
+            .onDisappear {
+                if isHovering {
+                    NSCursor.pop()
+                    isHovering = false
+                }
+            }
     }
 }

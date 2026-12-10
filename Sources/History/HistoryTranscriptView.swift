@@ -36,7 +36,7 @@ final class HistoryTextScrollView: NSScrollView {
         borderType = .noBorder
         hasVerticalScroller = true
         autohidesScrollers = true
-        backgroundColor = .white
+        backgroundColor = SameWaveColors.canvasNS
         transcriptTextView.isEditable = false
         transcriptTextView.isSelectable = true
         transcriptTextView.isRichText = true
@@ -46,6 +46,12 @@ final class HistoryTextScrollView: NSScrollView {
         transcriptTextView.usesFontPanel = false
         transcriptTextView.allowsUndo = false
         documentView = transcriptTextView
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        backgroundColor = SameWaveColors.canvasNS
+        transcriptTextView.needsDisplay = true
     }
 
     required init?(coder: NSCoder) {
@@ -87,9 +93,9 @@ extension HistoryTranscript {
     @MainActor
     func attributedText(hideSourceEcho: Bool) -> NSAttributedString {
         let result = NSMutableAttributedString(string: "")
-        let foreground = NSColor(CaptionsView.fg)
-        let muted = NSColor(CaptionsView.muted)
-        let meta = NSColor(CaptionsView.meta)
+        let foreground = SameWaveColors.primaryTextNS
+        let muted = SameWaveColors.secondaryTextNS
+        let meta = SameWaveColors.tertiaryTextNS
         let headerStyle = paragraphStyle(lineSpacing: 0, after: 6)
         let primaryStyle = paragraphStyle(lineSpacing: 4, after: 6)
         let primaryEndStyle = paragraphStyle(lineSpacing: 4, after: 24)
@@ -107,14 +113,15 @@ extension HistoryTranscript {
             })
             let showsSource = !hideSourceEcho && !source.isEmpty && source != primary
             let speaker = paragraph.speaker.displayLabel
+            let speakerTone = SameWaveColors.speakerNSColor(for: paragraph.speaker)
             result.append(NSAttributedString(string: speaker + "  ", attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .kern: 0.5,
-                .foregroundColor: NSColor(CaptionsView.speakerColor(for: paragraph.speaker)),
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .kern: 0.4,
+                .foregroundColor: speakerTone,
                 .paragraphStyle: headerStyle
             ]))
             result.append(NSAttributedString(string: CaptionsView.timeString(first.startedAt) + "\n", attributes: [
                 .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-                .foregroundColor: meta.withAlphaComponent(0.7), .paragraphStyle: headerStyle
+                .foregroundColor: meta, .paragraphStyle: headerStyle
             ]))
             result.append(NSAttributedString(string: primary + (showsSource || !last ? "\n" : ""), attributes: [
                 .font: NSFont.systemFont(ofSize: 25, weight: .medium), .kern: -0.2,

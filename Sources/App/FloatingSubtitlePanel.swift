@@ -63,6 +63,7 @@ final class FloatingSubtitlePanelController {
         guard let panel else { return }
         panel.ignoresMouseEvents = settings.overlayClickThrough
         panel.isMovableByWindowBackground = !settings.overlayClickThrough
+        panel.hasShadow = settings.overlayOpacity > 0.05
         if settings.overlayAllSpaces {
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         } else {
@@ -74,8 +75,8 @@ final class FloatingSubtitlePanelController {
         let initialRect: NSRect
         if let screen = NSScreen.main {
             let visible = screen.visibleFrame
-            let width = min(820.0, visible.width - 80)
-            let height = 220.0
+            let width = min(840.0, visible.width - 80)
+            let height = 228.0
             initialRect = NSRect(
                 x: visible.midX - width / 2,
                 y: visible.minY + 48,
@@ -83,7 +84,7 @@ final class FloatingSubtitlePanelController {
                 height: height
             )
         } else {
-            initialRect = NSRect(x: 200, y: 120, width: 780, height: 220)
+            initialRect = NSRect(x: 200, y: 120, width: 800, height: 228)
         }
 
         let panel = NSPanel(
@@ -93,11 +94,12 @@ final class FloatingSubtitlePanelController {
             defer: false
         )
         panel.level = .floating
+        panel.title = String(localized: "Floating Subtitles")
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = settings.overlayOpacity > 0.05
         panel.hidesOnDeactivate = false
-        panel.minSize = NSSize(width: 420, height: 130)
+        panel.minSize = NSSize(width: 440, height: 132)
         panel.isReleasedWhenClosed = false
         panel.setFrameAutosaveName("SameWaveFloatingSubtitlesFrame")
 

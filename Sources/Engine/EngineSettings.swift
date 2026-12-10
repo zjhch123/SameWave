@@ -20,7 +20,7 @@ enum AudioSourceMode: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .system: String(localized: "System Audio")
         case .microphone: String(localized: "Microphone")
-        case .both: String(localized: "System + Microphone")
+        case .both: String(localized: "Both")
         }
     }
 }
@@ -195,10 +195,14 @@ final class EngineSettings {
 
     var overlayOpacity: Double {
         didSet {
-            let clamped = min(0.95, max(0.25, overlayOpacity))
+            let clamped = min(1.0, max(0.0, overlayOpacity))
             if clamped != overlayOpacity { overlayOpacity = clamped; return }
             defaults.set(clamped, forKey: Keys.overlayOpacity)
         }
+    }
+
+    var overlayShowSpeakerLabels: Bool {
+        didSet { defaults.set(overlayShowSpeakerLabels, forKey: Keys.overlayShowSpeakerLabels) }
     }
 
     var overlayClickThrough: Bool {
@@ -229,7 +233,7 @@ final class EngineSettings {
         paragraphPauseSeconds = defaults.object(forKey: Keys.paragraphPauseSeconds) as? Double ?? paragraphDefaults.pauseSeconds
         splitParagraphOnSpeakerChange = defaults.object(forKey: Keys.splitParagraphOnSpeakerChange) as? Bool ?? paragraphDefaults.splitOnSpeaker
         asrDecodeIntervalSeconds = defaults.object(forKey: Keys.asrDecodeIntervalSeconds) as? Double ?? vadDefaults.decodeIntervalSeconds
-        asrMinSilenceSeconds = defaults.object(forKey: Keys.asrMinSilenceSeconds) as? Double ?? 0.4
+        asrMinSilenceSeconds = defaults.object(forKey: Keys.asrMinSilenceSeconds) as? Double ?? VadChunkedConfig.defaultMinSilenceSeconds
         latencyEventLogEnabled = defaults.object(forKey: Keys.latencyEventLogEnabled) as? Bool ?? false
 
         modelsDirectoryPath = defaults.string(forKey: Keys.modelsDirectoryPath)
@@ -244,7 +248,8 @@ final class EngineSettings {
         overlayShowEnglish = defaults.object(forKey: Keys.overlayShowEnglish) as? Bool ?? true
         overlayChineseFontSize = defaults.object(forKey: Keys.overlayChineseFontSize) as? Double ?? 22
         overlayEnglishFontSize = defaults.object(forKey: Keys.overlayEnglishFontSize) as? Double ?? 15
-        overlayOpacity = defaults.object(forKey: Keys.overlayOpacity) as? Double ?? 0.72
+        overlayOpacity = defaults.object(forKey: Keys.overlayOpacity) as? Double ?? 0.78
+        overlayShowSpeakerLabels = defaults.object(forKey: Keys.overlayShowSpeakerLabels) as? Bool ?? true
         overlayClickThrough = defaults.object(forKey: Keys.overlayClickThrough) as? Bool ?? false
         overlayAllSpaces = defaults.object(forKey: Keys.overlayAllSpaces) as? Bool ?? true
     }
@@ -317,6 +322,7 @@ final class EngineSettings {
         static let overlayChineseFontSize = "engine.overlay.chineseFontSize"
         static let overlayEnglishFontSize = "engine.overlay.englishFontSize"
         static let overlayOpacity = "engine.overlay.opacity"
+        static let overlayShowSpeakerLabels = "engine.overlay.showSpeakerLabels"
         static let overlayClickThrough = "engine.overlay.clickThrough"
         static let overlayAllSpaces = "engine.overlay.allSpaces"
     }

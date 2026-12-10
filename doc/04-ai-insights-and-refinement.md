@@ -9,7 +9,7 @@ AI is an optional enhancement, independent of live-caption correctness:
 - Without an API key, capture, ASR, local translation, saving, and export still work.
 - Configured AI sends transcript text to the selected provider.
 - Explicit Markdown vocabulary generation sends selected file contents in batches, without filenames. Personal import review remains in memory until selected terms are saved. Meeting attachments and confirmed terms belong to the persistent workspace; importing an attachment does not send it.
-- User-initiated refinement sends the complete saved personal vocabulary. Insights send the complete applicable meeting/personal vocabulary with original source; titles send no vocabulary.
+- User-initiated refinement sends the normalized union of complete saved personal and meeting vocabulary. Insights send the complete applicable meeting/personal vocabulary with original source; titles send no vocabulary.
 - This pipeline never uploads audio.
 
 AI Services settings is shared by insights, refinement, titles, and Markdown vocabulary generation. Insights is a consumer, not the owner or proxy for other features' configuration. The app-wide Enable AI Services switch lives in General, defaults on, and persists independently of connection configuration. AI generation requires both an enabled switch and valid saved configuration. Turning it off applies immediately, cancels active and queued work across all meetings, and blocks new generation, automatic ticks, extraction retries, connection tests, and model discovery. Turning it back on permits normal triggers; canceled manual operations require an explicit retry. Existing recording schedules continue, so future eligible automatic ticks can resume without restarting capture. Credentials, connection preferences, saved results, unsaved insight results, and extracted terms remain intact. Local capture, translation, history, export, manual vocabulary editing, and Retry Save remain available.
@@ -33,7 +33,7 @@ Built-in models are Qwen `qwen3.8-flash` and Kimi `kimi-k3`, with confirmed stri
 HTTP behavior:
 
 - Nonstreaming.
-- All generation requests use a 60-second timeout: vocabulary, insights, refinement, titles, and connection tests. Vocabulary retries retain this timeout, serial execution, and at most two retries. Model discovery uses 30 seconds.
+- All generation requests use a 120-second timeout: vocabulary, insights, refinement, titles, and connection tests. Vocabulary retries retain this timeout, serial execution, and at most two retries. Model discovery uses 30 seconds.
 - `temperature=0.3`, capped where a provider requires it.
 - Every request requires `response_format: {type: "json_schema", json_schema: {strict: true, ...}}`.
 - Check `finish_reason`; distinguish truncation, refusal, HTTP 400 schema/parameter errors, other HTTP errors, network failures, parsing, and empty content as readable `LLMError` values.
@@ -100,17 +100,20 @@ Each card decodes its selected immutable snapshot once per body evaluation. Save
 
 ## 6. Post-meeting refinement
 
-Refinement cleans ASR source line by line and retranslates in the original direction when languages differ. The coordinator retains one `MeetingRefinementController` per meeting for the app session. It owns task handles, progress, retained errors, and independent title generation; `TranscriptRefiner` handles serial refinement batches, and `MeetingHistoryStore` writes results. `InsightEngine` owns structured insights only. These consumers share provider settings, not state machines.
+Refinement cleans ASR source line by line and retranslates in the original direction when languages differ. The coordinator retains one `MeetingRefinementController` per meeting for the app session. It owns task handles, progress, retained errors, and independent title generation; `TranscriptRefiner` handles bounded concurrent refinement batches, and `MeetingHistoryStore` writes results. `InsightEngine` owns structured insights only. These consumers share provider settings, not state machines.
 
 Starting refinement starts a separate [`MeetingTitleGenerator`](../Sources/Insights/MeetingTitleGenerator.swift) HTTP request only when both the saved user title and AI title are blank. Titles do not join the batch state machine or wait for refinement.
 
 ### 6.1 Batching
 
-- At most eight lines and approximately 1,500 characters per batch.
-- Serial execution limits output size and service load.
-- Include the previous batch's last two lines as read-only context.
-- Freeze saved vocabulary at operation start and use it for every batch; mid-operation settings edits cannot change later batches.
-- Carry the accumulated glossary forward for consistent terminology.
+- Freeze original source, the normalized personal/meeting vocabulary union, and the effective user context budget at operation start. An unavailable budget uses the refiner's `200_000`-token fallback; the app-wide settings default remains unchanged.
+- Reserve 2,500 context tokens and derive a character ceiling as `max(1_500, floor(max(4_000, contextTokens - 2_500) * 0.45))`. Independently cap each response's input at 12,000 characters for bilingual output or 18,000 for English-only output, and 120 lines. A single oversized line remains indivisible.
+- Meetings of at most 40 lines and 4,000 characters use one combined glossary/line request. Larger meetings use soft character and line targets to balance work across up to four initial batches, creating additional batches when hard caps require them. Soft targets determine batch count rather than cutting uneven speech into a tiny extra tail.
+- Include two preceding source lines as read-only context for each batch, independent of completion order.
+- For multiple batches, first scan the full source with a glossary-only schema if its character count fits `max(4_000, contextTokens - 2_500) * 2`. Otherwise seed from batch zero. A non-cancellation glossary scan failure is logged and also seeds from batch zero; failure of that seed does not prevent other batches from running with the prior glossary.
+- Freeze this global glossary in one identical system prompt for every remaining request, enabling provider prompt-cache reuse. Run a bounded task group with at most four requests active, counting completed original batches monotonically on the main actor. Merge results in source order, preserving the fixed global mappings.
+- If a provider reports truncated output, recursively bisect only that batch and retry each half in its existing concurrency slot, down to a single-line floor. Preserve preceding context across the split. Other failures remain isolated.
+- The audited 355-line / 13,707-character shape produces four batches of 89/89/89/88 lines and 3,353/3,923/3,320/3,111 characters instead of 45 serial requests. Including the glossary pre-pass, this is five requests over two dependency waves, not a measured remote-service latency guarantee. A 30-line / 1,200-character meeting uses one request; 1,200 lines / 48,000 characters use ten batches at a 200K context budget.
 
 ### 6.2 Language behavior
 
@@ -118,6 +121,7 @@ Starting refinement starts a separate [`MeetingTitleGenerator`](../Sources/Insig
 - Matching languages: explicitly prohibit translation, clean source only, and let the caller mirror it to refined target.
 - Vocabulary corrects source spelling only when supported by the conversation. Existing glossary target mappings take precedence; brands, products, people, and acronyms without established translations keep their original form.
 - Input speaker labels provide context only. If the model echoes Me/Other party or their Chinese equivalents followed by a colon into source/target, the parsing boundary strips that leading label before persistence. Ordinary first-person prose is unaffected.
+- Both prompts require every input index, including fillers, exactly once. If a valid batch still omits a pure filler, refinement supplies an explicitly empty result. Empty refined strings persist and display/export as empty; only missing (`nil`) refinements fall back to originals, preventing old hallucinated filler translations from reappearing.
 
 Both prompts explicitly prohibit invented facts.
 

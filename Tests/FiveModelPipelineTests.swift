@@ -104,6 +104,54 @@ private final class MockDownloadURLProtocol: URLProtocol {
 
 // MARK: - Deterministic Fakes
 
+@MainActor
+private final class SwitchSystemCapture: SystemAudioCapturing {
+    var isRunning = false
+    var failsToStart = false
+    func start() async throws {
+        if failsToStart { throw URLError(.noPermissionsToReadFile) }
+        isRunning = true
+    }
+    func stop() async { isRunning = false }
+}
+
+@MainActor
+private final class SwitchMicrophoneCapture: MicrophoneCapturing {
+    var onAudio: (@Sendable ([Float], Double) -> Void)?
+    var onError: (@Sendable (Error) -> Void)?
+    var isRunning = false
+    var failsToStart = false
+    var startGate: (() async -> Void)?
+    func start(deviceUID: String) async throws {
+        await startGate?()
+        if failsToStart { throw URLError(.noPermissionsToReadFile) }
+        isRunning = true
+    }
+    func stop() { isRunning = false }
+    func switchDevice(uid: String) throws {}
+}
+
+@MainActor
+private final class SourceSwitchGate {
+    private var entered = false
+    private var enteredContinuation: CheckedContinuation<Void, Never>?
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+    func enter() async {
+        entered = true
+        enteredContinuation?.resume()
+        enteredContinuation = nil
+        await withCheckedContinuation { releaseContinuation = $0 }
+    }
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { enteredContinuation = $0 }
+    }
+    func release() {
+        releaseContinuation?.resume()
+        releaseContinuation = nil
+    }
+}
+
 private actor FakeVADEngine: VADEngine {
     nonisolated let windowSize: Int
     nonisolated let minSilenceSeconds: Double
@@ -231,17 +279,24 @@ private actor FakeIncrementalTranslator: IncrementalTranslatorProtocol {
 }
 
 private actor CapturingCompletionBackend: CompletionBackendProtocol {
-    let reply: String
+    let replies: [String]
     private(set) var lastPrompt = ""
     private(set) var lastStop: [String] = []
+    private(set) var tokenLimits: [Int] = []
 
     init(reply: String) {
-        self.reply = reply
+        self.replies = [reply]
+    }
+
+    init(replies: [String]) {
+        self.replies = replies
     }
 
     func complete(prompt: String, maxTokens: Int, stop: [String]) async throws -> String {
         lastPrompt = prompt
         lastStop = stop
+        let reply = replies[min(tokenLimits.count, replies.count - 1)]
+        tokenLimits.append(maxTokens)
         return reply
     }
 }
@@ -250,6 +305,145 @@ private actor CapturingCompletionBackend: CompletionBackendProtocol {
 
 @MainActor
 final class FiveModelPipelineTests: XCTestCase {
+    func testSilenceDefaultDoesNotPersistUntilChangedAndKeepsUserOverride() {
+        let defaults = Phase2Fixture.defaults(self)
+        let key = "engine.asrMinSilenceSeconds"
+        let settings = EngineSettings(defaults: defaults)
+        XCTAssertEqual(settings.asrMinSilenceSeconds, 0.65)
+        XCTAssertEqual(VadChunkedConfig.defaultMinSilenceSeconds, 0.65)
+        XCTAssertNil(defaults.object(forKey: key))
+        settings.asrMinSilenceSeconds = 0.4
+        XCTAssertEqual(EngineSettings(defaults: defaults).asrMinSilenceSeconds, 0.4)
+    }
+
+    func testPureFillersBypassQwenAndShortFragmentsSuppressContextAndLimitTokens() async throws {
+        let context = [TranslationContextPair(
+            english: "We will use the solution after the review.",
+            chinese: "所以这就是解决方案。之后我们将利用这一点来完成整个流程。"
+        )]
+        let backend = CapturingCompletionBackend(reply: "我")
+        let translator = QwenIncrementalTranslator(backend: backend)
+        for filler in ["Um", "Uh", "Uh-huh.", "Hmm", "Hm", "Mhm", "Mm", "Mm-hmm.", "Ah", "Er", "Erm", "Oh", "So uh", "Um so", "Uh yeah"] {
+            let result = try await translator.translate(filler, context: context)
+            XCTAssertLessThanOrEqual(result.count, 1)
+            XCTAssertTrue(TranscriptText.containsChinese(result))
+        }
+        let fillerLimits = await backend.tokenLimits
+        XCTAssertTrue(fillerLimits.isEmpty, "Pure fillers must not touch the model")
+        for fragment in ["I", "The", "A", "And", "But", "Or", "So", "We", "Then", "Like", "It", "To", "Of", "My explain.", "Ship now", "Don't overcomplicate", "state-of-the-art"] {
+            _ = try await translator.translate(fragment, context: context)
+            let prompt = await backend.lastPrompt
+            let limits = await backend.tokenLimits
+            XCTAssertFalse(prompt.contains("Previous context"), fragment)
+            XCTAssertFalse(prompt.contains(context[0].chinese), fragment)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(limits.last), 20, fragment)
+        }
+        let continued = try await translator.continueTranslation(
+            source: "Um", targetPrefix: "已确认", context: context, partial: false
+        )
+        XCTAssertEqual(continued, "已确认")
+    }
+
+    func testShortContextEchoRetriesWithoutContextAndRejectsRepeatedEcho() async throws {
+        let previous = "这是之前已经翻译过的完整中文句子。"
+        let context = [TranslationContextPair(english: "The complete previous sentence.", chinese: previous)]
+        let backend = CapturingCompletionBackend(replies: [previous, "请解释一下"])
+        let translator = QwenIncrementalTranslator(backend: backend)
+        let result = try await translator.translate("Please explain this.", context: context)
+        XCTAssertEqual(result, "请解释一下")
+        let retryPrompt = await backend.lastPrompt
+        let limits = await backend.tokenLimits
+        XCTAssertFalse(retryPrompt.contains("Previous context"))
+        XCTAssertEqual(limits, [160, 30])
+        let failing = QwenIncrementalTranslator(backend: CapturingCompletionBackend(reply: previous))
+        do {
+            _ = try await failing.translate("I", context: context)
+            XCTFail("Repeated hallucinations must fail instead of entering captions")
+        } catch {
+            XCTAssertTrue(error is QwenTranslatorError)
+        }
+    }
+
+    func testExactMeetingFragmentContextsNeverReachShortSourceCompletion() async throws {
+        for replay in RealFiveModelSmokeTests.fragmentReplays {
+            let backend = CapturingCompletionBackend(reply: "我")
+            let translator = QwenIncrementalTranslator(backend: backend)
+            let output = try await translator.translate(replay.source, context: replay.context)
+            let prompt = await backend.lastPrompt
+            let limits = await backend.tokenLimits
+            XCTAssertFalse(prompt.contains("Previous context"), "Audit index \(replay.index)")
+            XCTAssertFalse(SpokenFragment.repeatsContext(output, context: replay.context))
+            XCTAssertLessThanOrEqual(output.count, 2)
+            if replay.source == "Um" {
+                XCTAssertTrue(limits.isEmpty)
+            } else {
+                XCTAssertLessThanOrEqual(try XCTUnwrap(limits.last), 20)
+            }
+        }
+    }
+
+    func testProtectedASCIIBoundariesKeepSpacesWithoutSplittingWordsOrLockedPrefix() throws {
+        XCTAssertEqual(
+            QwenIncrementalTranslator.cleanContinuation(
+                targetPrefix: "", generated: "Uh「Xinyi」「Jessica Zhang」", stripGlossaryBrackets: true
+            ), "Uh Xinyi Jessica Zhang"
+        )
+        for generated in ["「CT」「ODB」", "[CT][ODB]"] {
+            XCTAssertEqual(QwenIncrementalTranslator.cleanContinuation(
+                targetPrefix: "", generated: generated, stripGlossaryBrackets: true
+            ), "CT ODB")
+        }
+        XCTAssertEqual(QwenIncrementalTranslator.cleanContinuation(
+            targetPrefix: "File", generated: "Item「CT」「ODB」", stripGlossaryBrackets: true
+        ), "FileItem CT ODB")
+        let names = try XCTUnwrap(OpusMTTranslator.maskGlossaryTerms(
+            in: "Uh Xinyi Jessica Zhang", normalizedVocabulary: ["Xinyi", "Jessica Zhang"]
+        ))
+        XCTAssertEqual(OpusMTTranslator.restoreGlossaryTerms(
+            in: "UhQX0QX1", placeholders: names.placeholders
+        ), "Uh Xinyi Jessica Zhang")
+        XCTAssertEqual(OpusMTTranslator.restoreGlossaryTerms(
+            in: "QX0QX1", placeholders: [(token: "QX0", term: "CT"), (token: "QX1", term: "ODB")]
+        ), "CT ODB")
+        XCTAssertEqual(OpusMTTranslator.restoreGlossaryTerms(
+            in: "检查QX0。", placeholders: [(token: "QX0", term: "FileItem")]
+        ), "检查FileItem。")
+    }
+
+    func testSchedulerExcludesRestoredAndNewFillersFromContextAndSuppressesShortContext() async {
+        let llm = FakeIncrementalTranslator { _, _, _, _ in "新的有效译文。" }
+        let scheduler = TranslationScheduler(draft: nil, llm: llm, publishInterval: .zero)
+        var good = Section(id: 0, speaker: .remote)
+        good.committedSource = ["This is substantive prior speech."]
+        good.targetText = "之前的有效语音。"
+        good.translationState = .done
+        var filler = Section(id: 1, speaker: .remote)
+        filler.committedSource = ["Um"]
+        filler.targetText = "以前的错误重复内容。"
+        filler.translationState = .done
+        await scheduler.seedRestored([good, filler])
+        await scheduler.handle(
+            .final(sid: 2, text: "Uh", segmentID: 2, startSeconds: 2, endSeconds: 3), defaultSpeaker: .remote
+        )
+        _ = await scheduler.waitUntilIdle(timeout: .seconds(2))
+        let fillerCalls = await llm.calls
+        XCTAssertTrue(fillerCalls.isEmpty)
+        let snapshot = await scheduler.snapshot()
+        XCTAssertEqual(snapshot.sentences.first { $0.sid == 2 }?.zhCommitted, "呃")
+        await scheduler.handle(
+            .final(sid: 3, text: "Please explain the complete solution.", segmentID: 3, startSeconds: 3, endSeconds: 4),
+            defaultSpeaker: .remote
+        )
+        _ = await scheduler.waitUntilIdle(timeout: .seconds(2))
+        let longCalls = await llm.calls
+        XCTAssertEqual(longCalls.last?.contextCount, 1)
+        await scheduler.handle(
+            .final(sid: 4, text: "My explain.", segmentID: 4, startSeconds: 4, endSeconds: 5), defaultSpeaker: .remote
+        )
+        _ = await scheduler.waitUntilIdle(timeout: .seconds(2))
+        let shortCalls = await llm.calls
+        XCTAssertEqual(shortCalls.last?.contextCount, 0)
+    }
 
     // MARK: - LocalAgreement & HypothesisStabilizer
 
@@ -328,8 +522,6 @@ final class FiveModelPipelineTests: XCTestCase {
             vad: vad,
             recognizer: recognizer,
             config: config,
-            initialSegmentID: 0,
-            segmentIDStep: 2,
             clockOriginOffsetSeconds: 10.0
         )
 
@@ -675,10 +867,11 @@ final class FiveModelPipelineTests: XCTestCase {
         let capturedPrompt = await backend.lastPrompt
         let capturedStop = await backend.lastStop
         XCTAssertTrue(capturedPrompt.contains("<|im_start|>system\n"))
-        XCTAssertTrue(capturedPrompt.contains("Glossary (keep these exact English terms untranslated):"))
-        XCTAssertTrue(capturedPrompt.contains("SameWave -> SameWave"))
-        XCTAssertTrue(capturedPrompt.contains("Wallet -> Wallet"))
-        XCTAssertTrue(capturedPrompt.contains("Bestla -> Bestla"))
+        XCTAssertTrue(capturedPrompt.contains("\u{300C}SameWave\u{300D}"))
+        XCTAssertTrue(capturedPrompt.contains("\u{300C}Bestla\u{300D}"))
+        XCTAssertTrue(capturedPrompt.contains("\u{300C}Wallet\u{300D}"))
+        XCTAssertTrue(capturedPrompt.contains("IMPORTANT: Keep these exact English terms untranslated verbatim"))
+        XCTAssertTrue(capturedPrompt.contains("SameWave, Bestla, Wallet"))
         XCTAssertFalse(capturedPrompt.contains("UnusedTerm"))
         XCTAssertTrue(capturedPrompt.contains("<think>\n\n</think>\n\n我们"))
         XCTAssertTrue(capturedStop.contains("\n"))
@@ -688,8 +881,9 @@ final class FiveModelPipelineTests: XCTestCase {
         translator.updateVocabulary(["Scorecard", "XPay"])
         _ = try await translator.translate("Check the Scorecard on X Pay.", context: [])
         let updatedPrompt = await backend.lastPrompt
-        XCTAssertTrue(updatedPrompt.contains("Scorecard -> Scorecard"))
-        XCTAssertTrue(updatedPrompt.contains("X Pay -> XPay"))
+        XCTAssertTrue(updatedPrompt.contains("\u{300C}Scorecard\u{300D}"))
+        XCTAssertTrue(updatedPrompt.contains("\u{300C}XPay\u{300D}"))
+        XCTAssertTrue(updatedPrompt.contains("Scorecard, XPay"))
 
         let compactTranslator = QwenIncrementalTranslator(
             backend: backend,
@@ -698,9 +892,19 @@ final class FiveModelPipelineTests: XCTestCase {
         )
         _ = try await compactTranslator.translate("Check Scorecard on X Pay.", context: [])
         let compactPrompt = await backend.lastPrompt
-        XCTAssertTrue(compactPrompt.contains("Glossary (keep these exact English terms untranslated):"))
-        XCTAssertTrue(compactPrompt.contains("Scorecard -> Scorecard"))
-        XCTAssertTrue(compactPrompt.contains("X Pay -> XPay"))
+        XCTAssertTrue(compactPrompt.contains("\u{300C}Scorecard\u{300D}"))
+        XCTAssertTrue(compactPrompt.contains("\u{300C}XPay\u{300D}"))
+        XCTAssertTrue(compactPrompt.contains("IMPORTANT: Keep these exact English terms untranslated verbatim"))
+
+        // Bracket stripping removes echoed glossary brackets while keeping non-empty targetPrefix immutable.
+        XCTAssertEqual(
+            QwenIncrementalTranslator.cleanContinuation(
+                targetPrefix: "我们",
+                generated: "检查\u{300C}Wallet\u{300D}和\u{300C}Scorecard\u{300D}。",
+                stripGlossaryBrackets: true
+            ),
+            "我们检查Wallet和Scorecard。"
+        )
 
         // Empty prefix strips leading labels, outer quotes, and CRLF / LF / Unicode line breaks.
         XCTAssertEqual(
@@ -741,9 +945,9 @@ final class FiveModelPipelineTests: XCTestCase {
             ["SSE -> SSE"]
         )
 
-        // Exact case-sensitive short acronyms, multi-word phrases, and adjacent word n-grams match cleanly.
+        // Exact case-sensitive short acronyms, multi-word phrases (longest span wins), and adjacent word n-grams match cleanly.
         let positive = QwenIncrementalTranslator.relevantGlossaryMappings(
-            for: "Check SAW, SSE, Bestla, M365 Copilot, and X Pay today.",
+            for: "Check SAW, SSE, Bestla, M365 Copilot, Copilot's reply, and X Pay today.",
             vocabulary: SpeechVocabularySettings.defaultPhrases
         )
         XCTAssertEqual(
@@ -752,10 +956,59 @@ final class FiveModelPipelineTests: XCTestCase {
                 "SAW -> SAW",
                 "SSE -> SSE",
                 "Bestla -> Bestla",
-                "Copilot -> Copilot",
                 "M365 Copilot -> M365 Copilot",
+                "Copilot -> Copilot",
                 "X Pay -> XPay",
             ])
+        )
+
+        // Inflections, plurals, possessives, hyphenated joins, and ASR casing drift on acronyms match cleanly.
+        let inflected = QwenIncrementalTranslator.relevantGlossaryMappings(
+            for: "Updated Scorecards, FileItems, Wallets, and File Items while bootstrapping Ias, I.A.S., X-Pay, 1js, and m365 copilot.",
+            vocabulary: SpeechVocabularySettings.defaultPhrases + ["IAS"]
+        )
+        XCTAssertEqual(
+            Set(inflected),
+            Set([
+                "Scorecards -> Scorecard",
+                "FileItems -> FileItem",
+                "Wallets -> Wallet",
+                "File Items -> FileItem",
+                "bootstrapping -> bootstrap",
+                "Ias -> IAS",
+                "I.A.S. -> IAS",
+                "X-Pay -> XPay",
+                "1js -> 1JS",
+                "m365 copilot -> M365 Copilot",
+            ])
+        )
+
+        // Common short English words in Title-case or lowercase must NEVER match short all-caps acronyms.
+        let safeAcronyms = QwenIncrementalTranslator.relevantGlossaryMappings(
+            for: "Saw the team make much Ado about Add and Pr yesterday.",
+            vocabulary: SpeechVocabularySettings.defaultPhrases + ["ADD"]
+        )
+        XCTAssertEqual(safeAcronyms, [])
+
+        // Opus-MT draft masking & restoration preserves exact terms and rejects dropped placeholders cleanly.
+        let masked = try! XCTUnwrap(OpusMTTranslator.maskGlossaryTerms(
+            in: "Please verify Wallet and Scorecard before bootstrapping.",
+            normalizedVocabulary: SpeechVocabularySettings.normalized(["Wallet", "Scorecard", "bootstrap"])
+        ))
+        XCTAssertEqual(masked.maskedText, "Please verify QX0 and QX1 before QX2.")
+        XCTAssertEqual(
+            OpusMTTranslator.restoreGlossaryTerms(
+                in: "请先确认 QX0 和 QX1，然后再进行 QX2。",
+                placeholders: masked.placeholders
+            ),
+            "请先确认 Wallet 和 Scorecard，然后再进行 bootstrap。"
+        )
+        XCTAssertNil(
+            OpusMTTranslator.restoreGlossaryTerms(
+                in: "请先确认 QX0 和 QX1。",
+                placeholders: masked.placeholders
+            ),
+            "Dropped placeholder must return nil so OpusMTTranslator falls back cleanly without leaking QX tokens"
         )
 
         // Calling updateVocabulary on LocalSpeechPipeline before/during startup retains the latest terms.
@@ -1076,9 +1329,7 @@ final class FiveModelPipelineTests: XCTestCase {
         let asr = VadChunkedASR(
             vad: vad,
             recognizer: ScriptedASR(),
-            config: VadChunkedConfig(decodeIntervalSeconds: 0.4, maxSegmentSeconds: 20, agreementN: 1, prerollSeconds: 0.0, minCommitSeconds: 0.2),
-            initialSegmentID: 0,
-            segmentIDStep: 2
+            config: VadChunkedConfig(decodeIntervalSeconds: 0.4, maxSegmentSeconds: 20, agreementN: 1, prerollSeconds: 0.0, minCommitSeconds: 0.2)
         )
         var tracker = SentenceTracker(maxWords: 40)
         let scheduler = TranslationScheduler(draft: nil, llm: nil, translateEnabled: false, publishInterval: .zero)
@@ -1441,6 +1692,249 @@ final class FiveModelPipelineTests: XCTestCase {
         XCTAssertEqual(clock.wallDate(forMeetingSeconds: 17.0).timeIntervalSince(baseWall), 5.0, accuracy: 0.01)
     }
 
+    func testChannelCloseFlushesTailAndReopenSharesClockAndMonotonicSegmentIDs() async throws {
+        let scheduler = TranslationScheduler(draft: nil, llm: nil, translateEnabled: false)
+        let segments = SentenceIDAllocator(startingAt: 50)
+        let sentences = SentenceIDAllocator()
+        let recognizer = ScriptedRecognizer(outputs: ["Preserve every spoken tail word."])
+        let clock = MeetingCaptureClock(baseOffsetSeconds: 80)
+        for (index, speaker) in [Speaker.remote, .mine, .remote, .mine].enumerated() {
+            let processor = AudioChannelProcessor(
+                defaultSpeaker: speaker, captureClock: clock,
+                vad: FakeVADEngine(speakingWindows: Array(repeating: true, count: 40)),
+                recognizer: recognizer, vadConfig: VadChunkedConfig(),
+                segmentIDAllocator: segments, idAllocator: sentences, scheduler: scheduler,
+                diarizer: nil, eventLog: nil
+            )
+            let end = 85.0 + Double(index) * 5
+            await processor.process(
+                rawSamples: Array(repeating: 0.1, count: 40 * 512),
+                inputSampleRate: 16_000, chunkEndSeconds: end
+            )
+            await processor.flush()
+            let snapshot = await scheduler.snapshot()
+            let sentence = try XCTUnwrap(snapshot.sentences.last)
+            XCTAssertEqual(sentence.sourceText, "Preserve every spoken tail word.")
+            XCTAssertEqual(sentence.segmentID, 50 + index)
+            XCTAssertEqual(sentence.startSeconds, end - 1.28, accuracy: 0.001)
+            XCTAssertEqual(sentence.endSeconds, end, accuracy: 0.001)
+        }
+        await scheduler.stop()
+    }
+
+    private func sourceSwitchCoordinator(
+        source: AudioSourceMode = .system,
+        models: URL = EngineSettings.defaultModelsDirectoryURL,
+        speakerLabels: Bool = false,
+        system: SwitchSystemCapture,
+        microphone: SwitchMicrophoneCapture
+    ) throws -> CaptureCoordinator {
+        guard FileManager.default.fileExists(atPath: models.appending(path: ModelManifest.parakeetEncoderRelativePath).path) else {
+            throw XCTSkip("Local Parakeet/Silero models are required for capture-boundary integration tests.")
+        }
+        let defaults = Phase2Fixture.defaults(self)
+        let settings = EngineSettings(defaults: defaults)
+        settings.translateToChinese = false
+        settings.audioSource = source
+        settings.speakerLabelsEnabled = speakerLabels
+        settings.modelsDirectoryPath = models.path
+        let coordinator = CaptureCoordinator(
+            speechVocabularySettings: SpeechVocabularySettings(defaults: defaults),
+            engineSettings: settings, defaults: defaults,
+            makeSystemCapture: { _, _ in system },
+            makeMicrophoneCapture: { microphone }
+        )
+        coordinator.history = try Phase2Fixture.history()
+        return coordinator
+    }
+
+    func testRecordingSourceSwitchMatrixAndMutePolicy() async throws {
+        let system = SwitchSystemCapture()
+        let microphone = SwitchMicrophoneCapture()
+        let coordinator = try sourceSwitchCoordinator(system: system, microphone: microphone)
+        await coordinator.startGlobal()
+        XCTAssertEqual(coordinator.sessionState, .recording, coordinator.statusMessage)
+        let meetingID = coordinator.activeRecordID
+        for mode in [AudioSourceMode.both, .system, .microphone, .system, .both, .microphone, .both] {
+            await coordinator.setAudioSource(mode)
+            XCTAssertEqual(coordinator.audioSource, mode)
+            XCTAssertEqual(system.isRunning, mode.includesSystemAudio)
+            XCTAssertEqual(microphone.isRunning, mode.includesMicrophone)
+            XCTAssertEqual(coordinator.captionMyMic, mode.includesMicrophone)
+            XCTAssertEqual(coordinator.sessionState, .recording)
+            XCTAssertEqual(coordinator.activeRecordID, meetingID)
+        }
+        await coordinator.setCaptionMyMic(false)
+        await coordinator.setAudioSource(.microphone)
+        XCTAssertFalse(microphone.isRunning)
+        XCTAssertFalse(coordinator.captionMyMic)
+        XCTAssertEqual(coordinator.statusMessage, String(localized: "Microphone muted"))
+        await coordinator.setAudioSource(.both)
+        XCTAssertFalse(microphone.isRunning, "Both/Microphone transitions preserve explicit mute")
+        await coordinator.pause()
+        await coordinator.setAudioSource(.system)
+        await coordinator.setAudioSource(.microphone)
+        XCTAssertTrue(coordinator.captionMyMic)
+        XCTAssertFalse(microphone.isRunning, "Paused source changes cannot start capture")
+        await coordinator.setCaptionMyMic(false)
+        await coordinator.resume()
+        XCTAssertEqual(coordinator.sessionState, .recording)
+        XCTAssertFalse(microphone.isRunning, "Resume must preserve mute")
+        await coordinator.stop()
+    }
+
+    func testFailedSourceStartsPreservePreviousCaptureAndPreferences() async throws {
+        let system = SwitchSystemCapture()
+        let microphone = SwitchMicrophoneCapture()
+        let coordinator = try sourceSwitchCoordinator(system: system, microphone: microphone)
+        await coordinator.startGlobal()
+        microphone.failsToStart = true
+        for mode in [AudioSourceMode.both, .microphone] {
+            await coordinator.setAudioSource(mode)
+            XCTAssertEqual(coordinator.audioSource, .system)
+            XCTAssertFalse(coordinator.captionMyMic)
+            XCTAssertTrue(system.isRunning)
+            XCTAssertFalse(microphone.isRunning)
+            XCTAssertEqual(coordinator.sessionState, .recording)
+            XCTAssertTrue(coordinator.statusMessage.contains(URLError(.noPermissionsToReadFile).localizedDescription))
+        }
+        microphone.failsToStart = false
+        await coordinator.setAudioSource(.microphone)
+        system.failsToStart = true
+        for mode in [AudioSourceMode.system, .both] {
+            await coordinator.setAudioSource(mode)
+            XCTAssertEqual(coordinator.audioSource, .microphone)
+            XCTAssertTrue(coordinator.captionMyMic)
+            XCTAssertFalse(system.isRunning)
+            XCTAssertTrue(microphone.isRunning)
+            XCTAssertEqual(coordinator.sessionState, .recording)
+        }
+        await coordinator.stop()
+    }
+
+    func testMutedStartAndMuteTransitionWaitBeforePause() async throws {
+        for source in [AudioSourceMode.microphone, .both] {
+            let system = SwitchSystemCapture()
+            let microphone = SwitchMicrophoneCapture()
+            let coordinator = try sourceSwitchCoordinator(
+                source: source, system: system, microphone: microphone
+            )
+            await coordinator.setCaptionMyMic(false)
+            await coordinator.startGlobal()
+            XCTAssertEqual(coordinator.sessionState, .recording)
+            XCTAssertFalse(microphone.isRunning)
+            let gate = SourceSwitchGate()
+            microphone.startGate = { await gate.enter() }
+            let unmute = Task { await coordinator.setCaptionMyMic(true) }
+            await gate.waitUntilEntered()
+            XCTAssertFalse(coordinator.canSwitchAudioSource)
+            let pause = Task { await coordinator.pause() }
+            await Task.yield()
+            XCTAssertEqual(coordinator.sessionState, .recording)
+            gate.release()
+            await unmute.value
+            let saved = await pause.value
+            XCTAssertTrue(saved)
+            XCTAssertEqual(coordinator.sessionState, .paused)
+            XCTAssertFalse(microphone.isRunning)
+            XCTAssertFalse(system.isRunning)
+        }
+    }
+
+    func testRetiredMicrophoneErrorCannotMuteReopenedChannel() async throws {
+        let system = SwitchSystemCapture()
+        let microphone = SwitchMicrophoneCapture()
+        let coordinator = try sourceSwitchCoordinator(
+            source: .both, system: system, microphone: microphone
+        )
+        await coordinator.startGlobal()
+        let retiredError = try XCTUnwrap(microphone.onError)
+        await coordinator.setAudioSource(.system)
+        await coordinator.setAudioSource(.both)
+        retiredError(URLError(.unknown))
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertTrue(coordinator.captionMyMic)
+        XCTAssertTrue(microphone.isRunning)
+        XCTAssertEqual(coordinator.statusMessage, coordinator.listeningStatusText())
+        await coordinator.stop()
+    }
+
+    func testSwitchGateRejectsRapidChangesAndLifecycleWaits() async throws {
+        for action in ["pause", "stop", "quit"] {
+            let system = SwitchSystemCapture()
+            let microphone = SwitchMicrophoneCapture()
+            let coordinator = try sourceSwitchCoordinator(system: system, microphone: microphone)
+            await coordinator.startGlobal()
+            let gate = SourceSwitchGate()
+            microphone.startGate = { await gate.enter() }
+            let switching = Task { await coordinator.setAudioSource(.both) }
+            await gate.waitUntilEntered()
+            XCTAssertTrue(coordinator.isSwitchingAudioSource)
+            XCTAssertFalse(coordinator.canSwitchAudioSource)
+            await coordinator.setAudioSource(.microphone)
+            await coordinator.setCaptionMyMic(true)
+            XCTAssertEqual(coordinator.audioSource, .system)
+            let teardown = Task {
+                if action == "pause" { _ = await coordinator.pause() }
+                else if action == "stop" { await coordinator.stop() }
+                else { _ = await coordinator.prepareForTermination() }
+            }
+            await Task.yield()
+            XCTAssertEqual(coordinator.sessionState, .recording, "Teardown must wait for capture startup")
+            XCTAssertTrue(system.isRunning)
+            gate.release()
+            await switching.value
+            await teardown.value
+            XCTAssertEqual(coordinator.sessionState, action == "stop" ? .idle : .paused)
+            XCTAssertFalse(coordinator.isSwitchingAudioSource)
+            XCTAssertFalse(system.isRunning)
+            XCTAssertFalse(microphone.isRunning)
+        }
+    }
+
+    func testMicrophoneStartedSessionLoadsSpeakerModelOnDemandOrContinuesWithoutIt() async throws {
+        let models = EngineSettings.defaultModelsDirectoryURL
+        guard FileManager.default.fileExists(atPath: models.appending(path: ModelManifest.titanetFilename).path) else {
+            throw XCTSkip("Local TitaNet model is required for on-demand loading integration.")
+        }
+        for missing in [false, true] {
+            let directory = FileManager.default.temporaryDirectory.appending(path: "SourceSwitchModels-\(UUID())")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+            for name in [ModelManifest.sileroVADFilename, ModelManifest.parakeetDir]
+                + (missing ? [] : [ModelManifest.titanetFilename]) {
+                if name == ModelManifest.parakeetDir {
+                    try FileManager.default.createSymbolicLink(
+                        at: directory.appending(path: name), withDestinationURL: models.appending(path: name)
+                    )
+                } else {
+                    try FileManager.default.copyItem(
+                        at: models.appending(path: name), to: directory.appending(path: name)
+                    )
+                }
+            }
+            let system = SwitchSystemCapture()
+            let microphone = SwitchMicrophoneCapture()
+            let coordinator = try sourceSwitchCoordinator(
+                source: .microphone, models: directory, speakerLabels: true,
+                system: system, microphone: microphone
+            )
+            await coordinator.startGlobal()
+            XCTAssertEqual(coordinator.sessionState, .recording, coordinator.statusMessage)
+            for mode in [AudioSourceMode.system, .microphone, .both] {
+                await coordinator.setAudioSource(mode)
+                XCTAssertEqual(coordinator.audioSource, mode)
+                XCTAssertEqual(coordinator.sessionState, .recording)
+                XCTAssertEqual(system.isRunning, mode.includesSystemAudio)
+                if missing && mode.includesSystemAudio {
+                    XCTAssertTrue(coordinator.statusMessage.contains("TitaNet"))
+                }
+            }
+            await coordinator.pause()
+            XCTAssertEqual(coordinator.meetingSpeakerTracker != nil, !missing)
+        }
+    }
+
     func testMicrophoneOnlyModeRespectsMuteAndSkipsTitaNetRequirement() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "MicModeTest-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1461,7 +1955,7 @@ final class FiveModelPipelineTests: XCTestCase {
         )
 
         // Switching to .microphone with speakerLabelsEnabled == true must NOT require TitaNet!
-        coordinator.audioSource = .microphone
+        await coordinator.setAudioSource(.microphone)
         XCTAssertFalse(settings.needsDiarization)
         XCTAssertEqual(Set(modelManager.missingRequiredGroups.map(\.group)), [.sileroVAD, .parakeet])
 
@@ -1473,11 +1967,11 @@ final class FiveModelPipelineTests: XCTestCase {
         XCTAssertEqual(coordinator.listeningStatusText(), String(localized: "Microphone muted"))
 
         // Switching to .system blocks mic toggle everywhere; switching back to .both re-enables mic.
-        coordinator.audioSource = .system
+        await coordinator.setAudioSource(.system)
         XCTAssertFalse(coordinator.captionMyMic)
         await coordinator.setCaptionMyMic(true)
         XCTAssertFalse(coordinator.captionMyMic, "System-only mode must block enabling microphone")
-        coordinator.audioSource = .both
+        await coordinator.setAudioSource(.both)
         XCTAssertTrue(coordinator.captionMyMic, "Switching System -> Both while idle must restore captionMyMic")
         XCTAssertTrue(settings.needsDiarization)
     }

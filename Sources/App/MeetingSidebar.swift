@@ -6,32 +6,45 @@ struct MeetingSidebar: View {
     @Binding var selectedRecord: MeetingRecord?
     @Query(sort: \MeetingRecord.createdAt, order: .reverse) private var records: [MeetingRecord]
     @State private var meetingToDelete: MeetingRecord?
+    @State private var hoveredRecordID: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.frame(height: 48)
-            Text("Meetings")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(CaptionsView.muted)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 12)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Meetings")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(SameWaveColors.secondaryText)
+                Spacer()
+                if !records.isEmpty {
+                    Text("\(records.count)")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(SameWaveColors.tertiaryText)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(SameWaveColors.subtlePillFill))
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
 
             if records.isEmpty {
                 emptyState
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
+                    LazyVStack(alignment: .leading, spacing: 3) {
                         ForEach(records) { record in recordRow(record) }
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
                 }
             }
             newMeetingButton
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(CaptionsView.surface)
+        .background(SameWaveColors.sidebarSurface)
         .overlay(alignment: .trailing) {
-            Rectangle().fill(CaptionsView.borderSoft).frame(width: 1)
+            Rectangle().fill(SameWaveColors.borderSubtle).frame(width: 1)
         }
         .alert("Delete meeting?", isPresented: Binding(
             get: { meetingToDelete != nil },
@@ -47,14 +60,19 @@ struct MeetingSidebar: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             Spacer()
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 22))
-                .foregroundStyle(CaptionsView.meta.opacity(0.5))
+            ZStack {
+                Circle()
+                    .fill(SameWaveColors.subtlePillFill)
+                    .frame(width: 44, height: 44)
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(SameWaveColors.tertiaryText)
+            }
             Text("No meetings yet")
-                .font(.system(size: 12))
-                .foregroundStyle(CaptionsView.muted)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(SameWaveColors.secondaryText)
             Spacer()
         }
         .frame(maxWidth: .infinity)
@@ -63,22 +81,26 @@ struct MeetingSidebar: View {
     private var newMeetingButton: some View {
         let activelyRecording = coordinator.sessionState == .recording
         return VStack(spacing: 0) {
-            Rectangle().fill(CaptionsView.borderSoft).frame(height: 1)
+            Rectangle().fill(SameWaveColors.borderSubtle).frame(height: 1)
             Button {
                 Task {
                     await coordinator.startNewMeeting()
                 }
             } label: {
                 Label("New Meeting", systemImage: "plus.circle.fill")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(
-                        activelyRecording ? CaptionsView.muted.opacity(0.5) : CaptionsView.accent
+                        activelyRecording ? SameWaveColors.tertiaryText.opacity(0.6) : SameWaveColors.accent
                     )
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 9)
                     .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(CaptionsView.accent.opacity(activelyRecording ? 0.03 : 0.08))
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(SameWaveColors.accent.opacity(activelyRecording ? 0.04 : 0.11))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(SameWaveColors.accent.opacity(activelyRecording ? 0.0 : 0.18), lineWidth: 0.75)
+                            )
                     )
             }
             .buttonStyle(.plain)
@@ -91,11 +113,17 @@ struct MeetingSidebar: View {
         let isCurrent = record.id == coordinator.activeRecordID
         let isUnfinished = record.meetingStatus != .ended
         let isRecording = isCurrent && coordinator.sessionState == .recording
+        let isPaused = (isCurrent && coordinator.isPaused) || (!isCurrent && record.meetingStatus == .paused)
+        let isDraft = record.meetingStatus == .draft
         let isSelected = isCurrent ? selectedRecord == nil : selectedRecord?.id == record.id
+        let isHovered = hoveredRecordID == record.id
+
         let subtitle: String
         let detail: String?
         if isUnfinished {
-            subtitle = record.meetingStatus == .draft ? String(localized: "Preparation") : isRecording ? String(localized: "Recording…") : String(localized: "Paused")
+            subtitle = isDraft
+                ? String(localized: "Preparation")
+                : isRecording ? String(localized: "Recording…") : String(localized: "Paused")
             detail = nil
         } else if record.hasTitle {
             subtitle = record.displayDate
@@ -122,11 +150,17 @@ struct MeetingSidebar: View {
                 detail: detail,
                 highlighted: isUnfinished,
                 selected: isSelected,
+                hovered: isHovered,
                 showsRecordingDot: isRecording,
+                isPaused: isPaused,
+                liveDuration: (isRecording || isPaused) ? liveDurationText(record: record, isCurrent: isCurrent) : nil,
                 activity: coordinator.backgroundActivity(for: record.id)
             )
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            hoveredRecordID = hovering ? record.id : (hoveredRecordID == record.id ? nil : hoveredRecordID)
+        }
         .contextMenu {
             if !isCurrent || !coordinator.isRunning {
                 Button("Delete", systemImage: "trash", role: .destructive) {
@@ -136,42 +170,95 @@ struct MeetingSidebar: View {
         }
     }
 
-    private func sidebarRow(title: String, subtitle: String, detail: String? = nil, highlighted: Bool,
-                            selected: Bool, showsRecordingDot: Bool = false, activity: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func liveDurationText(record: MeetingRecord, isCurrent: Bool) -> String {
+        let sec = isCurrent ? max(0, Int(coordinator.elapsedSeconds)) : record.durationSec
+        return String(format: "%02d:%02d", sec / 60, sec % 60)
+    }
+
+    private func sidebarRow(
+        title: String,
+        subtitle: String,
+        detail: String? = nil,
+        highlighted: Bool,
+        selected: Bool,
+        hovered: Bool,
+        showsRecordingDot: Bool = false,
+        isPaused: Bool = false,
+        liveDuration: String? = nil,
+        activity: String? = nil
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(selected ? CaptionsView.accent : CaptionsView.fg)
+                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? SameWaveColors.accent : SameWaveColors.primaryText)
                     .lineLimit(1)
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
                 if let activity {
                     ProgressView().controlSize(.mini)
                         .help(activity)
                         .accessibilityLabel(activity)
+                } else if let liveDuration {
+                    Text(liveDuration)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(showsRecordingDot ? SameWaveColors.danger : SameWaveColors.warning)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule().fill((showsRecordingDot ? SameWaveColors.danger : SameWaveColors.warning).opacity(0.14))
+                        )
                 }
             }
             HStack(spacing: 5) {
                 if showsRecordingDot {
-                    Circle().fill(CaptionsView.danger).frame(width: 5, height: 5)
+                    SidebarLiveDot()
+                } else if isPaused {
+                    Circle().fill(SameWaveColors.warning).frame(width: 5, height: 5)
                 }
                 Text(subtitle)
+                    .lineLimit(1)
             }
-            .font(.system(size: 11))
-            .foregroundStyle(highlighted ? CaptionsView.accent.opacity(0.85) : CaptionsView.meta)
+            .font(.system(size: 11, weight: highlighted ? .medium : .regular))
+            .foregroundStyle(
+                showsRecordingDot ? SameWaveColors.danger
+                : highlighted ? SameWaveColors.accent.opacity(0.9)
+                : SameWaveColors.tertiaryText
+            )
             if let detail {
                 Text(detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(CaptionsView.meta)
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(SameWaveColors.tertiaryText)
+                    .lineLimit(1)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 11)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(selected ? CaptionsView.accent.opacity(0.12) : .clear)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(
+                    selected
+                        ? SameWaveColors.accent.opacity(0.13)
+                        : (hovered ? SameWaveColors.hoverFill : .clear)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(selected ? SameWaveColors.accent.opacity(0.22) : .clear, lineWidth: 0.75)
+                )
         )
         .contentShape(Rectangle())
+    }
+}
+
+private struct SidebarLiveDot: View {
+    @State private var dimmed = false
+
+    var body: some View {
+        Circle()
+            .fill(SameWaveColors.danger)
+            .frame(width: 6, height: 6)
+            .opacity(dimmed ? 0.35 : 1.0)
+            .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: dimmed)
+            .onAppear { dimmed = true }
     }
 }

@@ -177,7 +177,7 @@ final class VocabularyGeneratorTests: XCTestCase {
         XCTAssertEqual(VocabularyGenerator.fragmentCharacterLimit, 18_000)
         XCTAssertEqual(VocabularyGenerator.maximumRetriesPerBatch, 2)
         XCTAssertEqual(VocabularyGenerator.maximumPhrasesPerBatch, 50)
-        XCTAssertEqual(OpenAICompatibleProvider.completionTimeout, 60)
+        XCTAssertEqual(OpenAICompatibleProvider.completionTimeout, 120)
     }
 
     func testLoaderReadsMultipleMarkdownFiles() async throws {

@@ -12,38 +12,48 @@ struct ModelsSettingsView: View {
         Form {
             SwiftUI.Section("Local Models") {
                 ForEach(modelManager.groupStatuses) { item in
-                    HStack(spacing: 10) {
-                        Image(systemName: item.isInstalled ? "checkmark.circle.fill" : "arrow.down.circle")
-                            .foregroundStyle(item.isInstalled ? Color.green : (item.isRequired ? Color.orange : Color.secondary))
-                            .font(.system(size: 16))
+                    let tone: Color = item.isInstalled ? SameWaveColors.success : (item.isRequired ? SameWaveColors.warning : SameWaveColors.tertiaryText)
+                    HStack(spacing: 11) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(tone.opacity(0.13))
+                                .frame(width: 28, height: 28)
+                            Image(systemName: item.isInstalled ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                                .foregroundStyle(tone)
+                                .font(.system(size: 14, weight: .semibold))
+                        }
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(item.group.localizedTitle)
-                                    .font(.body)
+                                    .font(.system(size: 13, weight: .medium))
                                 if !item.isRequired {
                                     Text("Optional")
-                                        .font(.caption2)
+                                        .font(.system(size: 10, weight: .medium))
                                         .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(SameWaveColors.subtlePillFill))
                                         .foregroundStyle(.secondary)
                                 }
                             }
                             if let custom = item.customFilename {
                                 Text(custom)
-                                    .font(.caption)
+                                    .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
                             } else {
                                 Text(ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file))
-                                    .font(.caption)
+                                    .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
                         }
                         Spacer()
                         Text(item.isInstalled ? String(localized: "Ready") : String(localized: "Missing"))
-                            .font(.caption)
-                            .foregroundStyle(item.isInstalled ? Color.secondary : Color.orange)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(tone)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(tone.opacity(0.12)))
                     }
+                    .padding(.vertical, 2)
                 }
 
                 downloadControls
@@ -90,9 +100,14 @@ struct ModelsSettingsView: View {
                 }
 
                 LabeledContent("llama-server Status") {
-                    Text(llamaServerStatus.localizedSummary)
-                        .foregroundStyle(statusColor)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 7, height: 7)
+                        Text(llamaServerStatus.localizedSummary)
+                            .foregroundStyle(statusColor)
+                            .lineLimit(1)
+                    }
                 }
             }
         }
@@ -108,10 +123,10 @@ struct ModelsSettingsView: View {
 
     private var statusColor: Color {
         switch llamaServerStatus {
-        case .running: .green
-        case .starting: .orange
-        case .failed: .red
-        case .stopped: .secondary
+        case .running: SameWaveColors.success
+        case .starting: SameWaveColors.warning
+        case .failed: SameWaveColors.danger
+        case .stopped: SameWaveColors.tertiaryText
         }
     }
 
@@ -122,15 +137,20 @@ struct ModelsSettingsView: View {
             switch progress.state {
             case .probing, .downloading:
                 ProgressView(value: progress.fractionCompleted)
-                HStack {
+                    .progressViewStyle(.linear)
+                HStack(spacing: 8) {
                     Text(progress.currentFileLabel)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
                     Spacer()
                     if !progress.activeMirrorName.isEmpty {
                         Text(progress.activeMirrorName)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(SameWaveColors.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(SameWaveColors.accent.opacity(0.12)))
                     }
                     if progress.bytesPerSecond > 0 {
                         Text(speedText(progress.bytesPerSecond))
@@ -144,12 +164,13 @@ struct ModelsSettingsView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("Cancel") { modelManager.cancelDownload() }
+                        .controlSize(.small)
                 }
 
             case .failed(let message, let showManual):
                 Text(message)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(SameWaveColors.danger)
                 HStack(spacing: 8) {
                     Button("Retry Download") { modelManager.startDownload() }
                         .buttonStyle(.borderedProminent)
@@ -175,8 +196,8 @@ struct ModelsSettingsView: View {
                         }
                     } else {
                         Label("All models are ready", systemImage: "checkmark.seal.fill")
-                            .font(.callout)
-                            .foregroundStyle(.green)
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(SameWaveColors.success)
                     }
                     Spacer()
                     Button("Manual Download…") { showingManualDownload = true }

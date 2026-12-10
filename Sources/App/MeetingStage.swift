@@ -3,6 +3,7 @@ import SwiftUI
 struct MeetingStage: View {
     let coordinator: CaptureCoordinator
     @Binding var sidebarOpen: Bool
+    @Binding var inspectorOpen: Bool
     @Binding var selectedRecord: MeetingRecord?
     @State private var showRefined = true
     @Environment(AISettings.self) private var aiSettings
@@ -12,10 +13,14 @@ struct MeetingStage: View {
             StageHeader(
                 coordinator: coordinator,
                 sidebarOpen: $sidebarOpen,
+                inspectorOpen: $inspectorOpen,
                 selectedRecord: $selectedRecord,
                 showRefined: $showRefined
             )
             .frame(height: 48)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(SameWaveColors.borderSubtle).frame(height: 1)
+            }
 
             if let record = selectedRecord {
                 HistoryDetailView(
@@ -57,19 +62,20 @@ struct MeetingStage: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     MeetingControlDock(coordinator: coordinator)
-                        .padding(.top, 12)
-                        .padding(.bottom, 24)
+                        .padding(.top, 10)
+                        .padding(.bottom, 22)
                         .frame(maxWidth: .infinity)
                 }
             }
         }
-        .background(CaptionsView.bg)
+        .background(SameWaveColors.canvas)
     }
 }
 
 private struct StageHeader: View {
     let coordinator: CaptureCoordinator
     @Binding var sidebarOpen: Bool
+    @Binding var inspectorOpen: Bool
     @Binding var selectedRecord: MeetingRecord?
     @Binding var showRefined: Bool
     @Environment(AISettings.self) private var aiSettings
@@ -77,26 +83,34 @@ private struct StageHeader: View {
     @State private var showingPreparation = false
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 4) {
             if !sidebarOpen { Color.clear.frame(width: 64) }
-            iconButton("sidebar.left", help: String(localized: "Toggle Sidebar")) { sidebarOpen.toggle() }
+            iconButton("sidebar.left", help: String(localized: "Toggle Sidebar"), active: sidebarOpen) {
+                sidebarOpen.toggle()
+            }
             if let record = coordinator.workspaceRecord, record.meetingStatus != .draft {
-                iconButton("slider.horizontal.3", help: String(localized: "Meeting Preparation")) { showingPreparation = true }
+                iconButton("slider.horizontal.3", help: String(localized: "Meeting Preparation")) {
+                    showingPreparation = true
+                }
             }
 
             if let record = selectedRecord {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(record.displayTitle)
-                        .font(.system(size: 15, weight: .semibold))
-                        .help(record.displayTitle)
+                    HStack(spacing: 8) {
+                        Text(record.displayTitle)
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(SameWaveColors.primaryText)
+                            .help(record.displayTitle)
+                        statusPill(String(localized: "Ended"), color: SameWaveColors.tertiaryText)
+                    }
                     Text(record.displayMetaText)
-                        .font(.system(size: 11))
-                        .foregroundStyle(CaptionsView.meta)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(SameWaveColors.tertiaryText)
                         .help(record.displayMetaText)
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 10)
+                .padding(.leading, 8)
                 .padding(.trailing, 8)
 
                 if record.hasRefinement {
@@ -111,21 +125,37 @@ private struct StageHeader: View {
                 }
                 if let refinement = coordinator.refinements[record.id],
                    let message = refinement.errorMessage ?? refinement.titleErrorMessage {
-                    Image(systemName: "exclamationmark.triangle")
-                        .foregroundStyle(CaptionsView.danger)
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(SameWaveColors.danger)
                         .help(message)
                         .accessibilityLabel(message)
+                        .padding(.trailing, 2)
                 }
                 refineButton(record)
                 iconButton("square.and.arrow.up", help: String(localized: "Export Meeting")) {
                     TranscriptExporter.exportRecord(record)
                 }
-            } else if coordinator.workspaceRecord != nil {
-                Spacer()
+            } else if let record = coordinator.workspaceRecord {
+                HStack(spacing: 8) {
+                    if record.hasTitle {
+                        Text(record.displayTitle)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(SameWaveColors.primaryText)
+                            .lineLimit(1)
+                    }
+                    sessionStatusPill(for: record)
+                }
+                .padding(.leading, 8)
+
+                Spacer(minLength: 8)
+
                 if coordinator.isRunning || !coordinator.statusMessage.isEmpty {
                     liveStatus
                 }
-                Spacer()
+
+                Spacer(minLength: 8)
+
                 iconButton("square.and.arrow.up", help: String(localized: "Export Transcript")) {
                     TranscriptExporter.exportWithPanel(
                         store: coordinator.store,
@@ -138,8 +168,12 @@ private struct StageHeader: View {
                 if !coordinator.statusMessage.isEmpty { liveStatus }
                 Spacer()
             }
+
+            iconButton("sidebar.right", help: String(localized: "Toggle AI Insights"), active: inspectorOpen) {
+                inspectorOpen.toggle()
+            }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .sheet(isPresented: $showingPreparation) {
             if let record = coordinator.workspaceRecord, let history = coordinator.history {
                 MeetingPreparationView(record: record, history: history,
@@ -155,40 +189,59 @@ private struct StageHeader: View {
         .onChange(of: selectedRecord?.refinedAt) { _, _ in showRefined = true }
     }
 
-    private var recordingStatus: some View {
-        HStack(spacing: 8) {
-            if coordinator.isPaused {
-                Image(systemName: "pause.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(CaptionsView.muted)
-            } else {
+    @ViewBuilder
+    private func sessionStatusPill(for record: MeetingRecord) -> some View {
+        if coordinator.sessionState == .recording {
+            HStack(spacing: 5) {
                 RecordingDot()
+                Text("Recording")
+                    .font(.system(size: 10.5, weight: .semibold))
             }
-            MeetingTimer(coordinator: coordinator)
-            if coordinator.isPaused {
-                Text("Paused")
-                    .font(.system(size: 11))
-                    .foregroundStyle(CaptionsView.muted)
-            }
+            .foregroundStyle(SameWaveColors.danger)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(SameWaveColors.danger.opacity(0.12)))
+        } else if coordinator.isPaused {
+            statusPill(String(localized: "Paused"), color: SameWaveColors.warning)
+        } else if record.meetingStatus == .draft {
+            statusPill(String(localized: "Draft"), color: SameWaveColors.accent)
         }
     }
 
+    private func statusPill(_ title: String, color: Color) -> some View {
+        Text(title)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(color.opacity(0.12)))
+    }
+
+    private var displayedStatusMessage: String {
+        let message = coordinator.statusMessage
+        if coordinator.isPaused && message == String(localized: "Paused") {
+            return ""
+        }
+        return message
+    }
+
     private var liveStatus: some View {
-        HStack(spacing: 8) {
+        let message = displayedStatusMessage
+        return HStack(spacing: 8) {
             if coordinator.isRunning {
-                recordingStatus
+                MeetingTimer(coordinator: coordinator)
             }
-            if coordinator.isRunning && !coordinator.statusMessage.isEmpty {
+            if coordinator.isRunning && !message.isEmpty {
                 Circle()
-                    .fill(CaptionsView.borderSoft)
+                    .fill(SameWaveColors.borderStrong)
                     .frame(width: 3, height: 3)
             }
-            if !coordinator.statusMessage.isEmpty {
-                Text(coordinator.statusMessage)
-                    .font(.system(size: 11))
-                    .foregroundStyle(CaptionsView.muted)
+            if !message.isEmpty {
+                Text(message)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(SameWaveColors.secondaryText)
                     .lineLimit(1)
-                    .help(coordinator.statusMessage)
+                    .help(message)
             }
         }
     }
@@ -221,28 +274,51 @@ private struct StageHeader: View {
                     ProgressView().controlSize(.small)
                 } else {
                     Image(systemName: failed ? "exclamationmark.arrow.circlepath" : "wand.and.stars")
+                        .font(.system(size: 14, weight: .medium))
                 }
             }
             .frame(width: 28, height: 28)
-            .foregroundStyle(failed ? CaptionsView.danger : CaptionsView.accent)
+            .foregroundStyle(failed ? SameWaveColors.danger : SameWaveColors.accent)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill((failed ? SameWaveColors.danger : SameWaveColors.accent).opacity(0.10))
+            )
         }
         .buttonStyle(.plain)
         .help(refinement?.errorMessage ?? refinement?.titleErrorMessage ?? label)
         .accessibilityLabel(label)
         .disabled(busy)
-        .padding(.trailing, 6)
+        .padding(.trailing, 2)
     }
 
-    private func iconButton(_ systemName: String, help: String,
+    private func iconButton(_ systemName: String, help: String, active: Bool = false,
                             action: @escaping () -> Void) -> some View {
+        StageIconButton(systemName: systemName, help: help, active: active, action: action)
+    }
+}
+
+private struct StageIconButton: View {
+    let systemName: String
+    let help: String
+    var active: Bool = false
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 15))
-                .foregroundStyle(CaptionsView.muted)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(active ? SameWaveColors.accent : SameWaveColors.secondaryText)
                 .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isHovered ? SameWaveColors.hoverFill : .clear)
+                )
         }
         .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
         .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -251,12 +327,18 @@ private struct MissingModelsBanner: View {
     @Environment(SettingsNavigation.self) private var settingsNavigation
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "arrow.down.circle.fill")
-                .foregroundStyle(.orange)
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(SameWaveColors.warning.opacity(0.16))
+                    .frame(width: 28, height: 28)
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(SameWaveColors.warning)
+            }
             Text("Local speech or translation models are missing. Download them in Settings to start captioning.")
-                .font(.system(size: 12))
-                .foregroundStyle(CaptionsView.fg)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(SameWaveColors.primaryText)
                 .lineLimit(2)
             Spacer(minLength: 8)
             Button("Open Models Settings") {
@@ -267,14 +349,14 @@ private struct MissingModelsBanner: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(Color.orange.opacity(0.10))
+        .background(SameWaveColors.warning.opacity(0.09))
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.orange.opacity(0.25)).frame(height: 1)
+            Rectangle().fill(SameWaveColors.warning.opacity(0.22)).frame(height: 1)
         }
     }
 }
 
-private struct MeetingControlDock: View {
+struct MeetingControlDock: View {
     let coordinator: CaptureCoordinator
     @Environment(FloatingSubtitlePanelController.self) private var floatingSubtitles: FloatingSubtitlePanelController?
 
@@ -292,16 +374,27 @@ private struct MeetingControlDock: View {
             }
             .fixedSize()
         }
-        .padding(6)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26))
-        .overlay(RoundedRectangle(cornerRadius: 26).stroke(.black.opacity(0.08), lineWidth: 1))
-        .shadow(color: .black.opacity(0.12), radius: 16, y: 8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [SameWaveColors.dockHighlightTop, SameWaveColors.dockHighlightBottom],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+        )
+        .shadow(color: SameWaveColors.dockShadow, radius: 18, y: 8)
         .padding(.horizontal, 12)
         .disabled(coordinator.isTransitioning)
     }
 
     private var translationControl: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             Button {
                 coordinator.translateToChinese.toggle()
             } label: {
@@ -315,14 +408,14 @@ private struct MeetingControlDock: View {
                     )
                     .font(.system(size: 12, weight: .medium))
                 }
-                .foregroundStyle(coordinator.translateToChinese ? CaptionsView.accent : CaptionsView.muted)
-                .padding(.horizontal, 10)
-                .frame(height: 28)
+                .foregroundStyle(coordinator.translateToChinese ? SameWaveColors.accent : SameWaveColors.secondaryText)
+                .padding(.horizontal, 11)
+                .frame(height: 30)
                 .background(
                     Capsule().fill(
                         coordinator.translateToChinese
-                            ? CaptionsView.accent.opacity(0.12)
-                            : Color.black.opacity(0.05)
+                            ? SameWaveColors.accent.opacity(0.14)
+                            : SameWaveColors.subtlePillFill
                     )
                 )
             }
@@ -331,33 +424,41 @@ private struct MeetingControlDock: View {
             .help(String(localized: "Toggle English to Simplified Chinese translation"))
             .accessibilityLabel(String(localized: "Translate to Chinese"))
             .accessibilityValue(coordinator.translateToChinese ? String(localized: "On") : String(localized: "Off"))
+            .accessibilityIdentifier("meeting.translation")
 
             Menu {
-                ForEach(AudioSourceMode.allCases) { mode in
-                    Button {
-                        coordinator.audioSource = mode
-                    } label: {
-                        HStack {
-                            Text(mode.localizedLabel)
-                            if coordinator.audioSource == mode {
-                                Image(systemName: "checkmark")
-                            }
-                        }
+                Picker("Audio Source", selection: Binding(
+                    get: { coordinator.audioSource },
+                    set: { mode in Task { await coordinator.setAudioSource(mode) } }
+                )) {
+                    ForEach(AudioSourceMode.allCases) { mode in
+                        Text(mode.localizedLabel).tag(mode)
                     }
                 }
             } label: {
-                Image(systemName: audioSourceIcon)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(CaptionsView.fg)
-                    .frame(width: 28, height: 28)
+                HStack(spacing: 3) {
+                    Image(systemName: audioSourceIcon)
+                        .font(.system(size: 12.5, weight: .medium))
+                    Text(coordinator.audioSource.localizedLabel)
+                        .font(.system(size: 12, weight: .medium))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(SameWaveColors.tertiaryText)
+                }
+                .foregroundStyle(SameWaveColors.primaryText)
+                .padding(.horizontal, 8)
+                .frame(height: 30)
+                .background(Capsule().fill(SameWaveColors.subtlePillFill))
+                .accessibilityElement(children: .combine)
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
-            .disabled(coordinator.isRunning)
+            .disabled(!coordinator.canSwitchAudioSource)
             .help(String(localized: "Audio Source: \(coordinator.audioSource.localizedLabel)"))
             .accessibilityLabel(String(localized: "Audio Source"))
             .accessibilityValue(coordinator.audioSource.localizedLabel)
+            .accessibilityIdentifier("meeting.audioSource")
         }
         .fixedSize()
     }
@@ -371,67 +472,82 @@ private struct MeetingControlDock: View {
     }
 
     private var captureControls: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             if coordinator.audioSource != .system {
-                Button {
+                dockCircleButton(
+                    coordinator.captionMyMic ? "mic.fill" : "mic.slash.fill",
+                    active: coordinator.captionMyMic,
+                    help: coordinator.captionMyMic ? String(localized: "Mute Microphone") : String(localized: "Unmute Microphone")
+                ) {
                     Task { await coordinator.setCaptionMyMic(!coordinator.captionMyMic) }
-                } label: {
-                    Image(systemName: coordinator.captionMyMic ? "mic.fill" : "mic.slash.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(coordinator.captionMyMic ? CaptionsView.accent : CaptionsView.muted)
-                        .frame(width: 32, height: 32)
                 }
-                .buttonStyle(.plain)
-                .help(coordinator.captionMyMic ? String(localized: "Mute Microphone") : String(localized: "Unmute Microphone"))
-                .accessibilityLabel(coordinator.captionMyMic ? String(localized: "Mute Microphone") : String(localized: "Unmute Microphone"))
+                .disabled(!coordinator.canSwitchAudioSource)
+                .accessibilityIdentifier("meeting.microphoneMute")
             }
 
             if let floatingSubtitles {
-                Button {
+                dockCircleButton(
+                    floatingSubtitles.isVisible ? "pip.fill" : "pip",
+                    active: floatingSubtitles.isVisible,
+                    help: floatingSubtitles.isVisible ? String(localized: "Hide Floating Subtitles") : String(localized: "Show Floating Subtitles")
+                ) {
                     floatingSubtitles.toggle()
-                } label: {
-                    Image(systemName: floatingSubtitles.isVisible ? "pip.fill" : "pip")
-                        .font(.system(size: 14))
-                        .foregroundStyle(floatingSubtitles.isVisible ? CaptionsView.accent : CaptionsView.muted)
-                        .frame(width: 32, height: 32)
                 }
-                .buttonStyle(.plain)
-                .help(floatingSubtitles.isVisible ? String(localized: "Hide Floating Subtitles") : String(localized: "Show Floating Subtitles"))
-                .accessibilityLabel(floatingSubtitles.isVisible ? String(localized: "Hide Floating Subtitles") : String(localized: "Show Floating Subtitles"))
+                .accessibilityIdentifier("meeting.floatingSubtitles")
             }
 
             divider
 
             if coordinator.isRunning {
-                Button {
+                dockCircleButton(
+                    coordinator.isPaused ? "play.fill" : "pause.fill",
+                    active: true,
+                    help: coordinator.isPaused ? String(localized: "Resume") : String(localized: "Pause")
+                ) {
                     Task {
                         if coordinator.isPaused { await coordinator.resume() }
                         else { await coordinator.pause() }
                     }
-                } label: {
-                    Image(systemName: coordinator.isPaused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(CaptionsView.accent)
-                        .frame(width: 32, height: 32)
                 }
-                .buttonStyle(.plain)
                 .disabled(!coordinator.sessionState.acceptsCaptureControls)
-                .accessibilityLabel(coordinator.isPaused ? String(localized: "Resume") : String(localized: "Pause"))
+                .accessibilityIdentifier("meeting.pauseResume")
 
-                primaryButton(icon: "stop.fill", label: String(localized: "End"), color: CaptionsView.fg) {
+                primaryButton(icon: "stop.fill", label: String(localized: "End"), color: SameWaveColors.danger) {
                     Task { await coordinator.stop() }
                 }
+                .accessibilityIdentifier("meeting.end")
             } else {
-                primaryButton(icon: "play.fill", label: String(localized: "Start"), color: CaptionsView.accent) {
+                primaryButton(icon: "play.fill", label: String(localized: "Start"), color: SameWaveColors.accent) {
                     Task { await coordinator.startGlobal() }
                 }
+                .accessibilityIdentifier("meeting.start")
             }
         }
     }
 
+    private func dockCircleButton(
+        _ systemName: String,
+        active: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(active ? SameWaveColors.accent : SameWaveColors.secondaryText)
+                .frame(width: 30, height: 30)
+                .background(
+                    Circle().fill(active ? SameWaveColors.accent.opacity(0.14) : SameWaveColors.subtlePillFill)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
     private var divider: some View {
-        Rectangle().fill(CaptionsView.borderSoft)
-            .frame(width: 1, height: 16)
+        Rectangle().fill(SameWaveColors.borderSubtle)
+            .frame(width: 1, height: 18)
             .padding(.horizontal, 2)
     }
 
@@ -439,10 +555,10 @@ private struct MeetingControlDock: View {
                                action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(label, systemImage: icon)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 15)
+                .frame(height: 30)
                 .background(Capsule().fill(color))
         }
         .buttonStyle(.plain)
@@ -454,10 +570,10 @@ private struct RecordingDot: View {
 
     var body: some View {
         Circle()
-            .fill(CaptionsView.danger)
+            .fill(SameWaveColors.danger)
             .frame(width: 6, height: 6)
-            .opacity(isDimmed ? 0.4 : 1)
-            .animation(.easeInOut(duration: 1).repeatForever(), value: isDimmed)
+            .opacity(isDimmed ? 0.35 : 1)
+            .animation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true), value: isDimmed)
             .onAppear { isDimmed = true }
     }
 }
@@ -470,8 +586,8 @@ private struct MeetingTimer: View {
             let seconds = max(0, Int(coordinator.elapsedSeconds))
             Text(String(format: "%02d:%02d:%02d", seconds / 3_600,
                         (seconds % 3_600) / 60, seconds % 60))
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(CaptionsView.muted)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundStyle(SameWaveColors.secondaryText)
         }
     }
 }

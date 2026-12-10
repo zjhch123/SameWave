@@ -6,6 +6,37 @@ struct TranslationContextPair: Equatable, Sendable {
     let chinese: String
 }
 
+enum SpokenFragment {
+    static func wordCount(_ source: String) -> Int {
+        source.split(whereSeparator: \.isWhitespace).count
+    }
+
+    static func fillerTranslation(_ source: String) -> String? {
+        switch source.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: " ") {
+        case "um", "uh", "er", "erm", "so uh", "um so": "\u{5443}"
+        case "uh huh", "hmm", "hm", "mhm", "mm", "mm hmm", "uh yeah": "\u{55EF}"
+        case "ah", "oh": "\u{554A}"
+        default: nil
+        }
+    }
+
+    static func suppressesContext(_ source: String) -> Bool {
+        wordCount(source) <= 2 || source.trimmed.count <= 12
+    }
+
+    static func repeatsContext(_ output: String, context: [TranslationContextPair]) -> Bool {
+        let chars = Array(output)
+        guard chars.count >= 10 else { return false }
+        for start in 0...(chars.count - 10) {
+            let chunk = String(chars[start..<(start + 10)])
+            if TranscriptText.containsChinese(chunk), context.contains(where: { $0.chinese.contains(chunk) }) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
 protocol IncrementalTranslatorProtocol: Sendable {
     func translate(_ text: String, context: [TranslationContextPair]) async throws -> String
     func continueTranslation(
@@ -131,15 +162,17 @@ final class QwenIncrementalTranslator: IncrementalTranslatorProtocol, Sendable {
     Rules:
     1. Translate monotonically in the spoken English order; split into natural short clauses instead of waiting to reorder the whole sentence.
     2. Output ONLY the Simplified Chinese translation. Never add explanations, quotation marks, prefixes, or notes.
-    3. Keep proper nouns, personal names, product names, and acronyms in English when appropriate. When a Glossary is provided, keep those exact English terms untranslated.
+    3. CRITICAL: Keep every listed/bracketed English glossary term verbatim in English\u{2014}never translate them into Chinese, and omit the brackets.
     4. If the English text is an unfinished fragment, translate only the words spoken so far without guessing or completing future words.
     """
 
     static let compactSystemPrompt =
-        "Simultaneous English-to-Simplified-Chinese interpreter. Translate in spoken order into natural Simplified Chinese. Output ONLY the translation; for unfinished fragments translate only what was spoken without guessing. When a Glossary is provided, keep those exact English terms untranslated."
+        "Simultaneous English-to-Simplified-Chinese interpreter. Translate in spoken order into natural Simplified Chinese. Output ONLY the translation; for unfinished fragments translate only what was spoken without guessing. CRITICAL: Keep every listed/bracketed English glossary term verbatim in English\u{2014}never translate them into Chinese, and omit the brackets."
 
     static let qwenAssistantPreamble = "<think>\n\n</think>\n\n"
-    static let maxMatchedGlossaryTerms = 24
+    static let maxMatchedGlossaryTerms = GlossaryMatcher.defaultMaxTerms
+    private static let glossaryOpenBracket = "\u{300C}"
+    private static let glossaryCloseBracket = "\u{300D}"
 
     let backend: any CompletionBackendProtocol
     let template: ChatPromptTemplate
@@ -179,72 +212,19 @@ final class QwenIncrementalTranslator: IncrementalTranslatorProtocol, Sendable {
         vocabularyLock.withLock { $0 = normalized }
     }
 
-    /// Match vocabulary terms present in `source` via exact whole-word/phrase boundary matching
-    /// (case-sensitive for short all-uppercase acronyms so everyday words like "saw" or "add" never
-    /// match) plus exact adjacent 2...4 word n-gram joins (e.g. "X Pay" -> "XPay").
+    /// Match vocabulary terms present in `source` using `GlossaryMatcher`.
+    /// Returns unique `"matchedSpan -> canonicalTerm"` entries in source order.
     static func relevantGlossaryMappings(for source: String, vocabulary: [String]) -> [String] {
-        matchGlossaryMappings(for: source, normalizedTerms: SpeechVocabularySettings.normalized(vocabulary))
-    }
-
-    private static func matchGlossaryMappings(for source: String, normalizedTerms terms: [String]) -> [String] {
-        guard !terms.isEmpty else { return [] }
-        let sourceTokens = wordTokens(in: source)
-        guard !sourceTokens.isEmpty else { return [] }
-        let sourceLower = source.lowercased()
-
-        // Precompute exact 2...4 consecutive whitespace-separated word joins (never crossing punctuation).
-        struct NGramJoin {
-            let originalSpan: String
-            let joinedLower: String
-            let isAcronymLike: Bool
-        }
-        var ngrams: [NGramJoin] = []
-        if sourceTokens.count >= 2 {
-            for start in 0..<(sourceTokens.count - 1) {
-                var joinedLower = sourceTokens[start].lower
-                var allShortUpper = isShortUppercaseToken(sourceTokens[start].original)
-                let maxEnd = min(sourceTokens.count - 1, start + 3)
-                for end in (start + 1)...maxEnd {
-                    let gap = source[sourceTokens[end - 1].end..<sourceTokens[end].start]
-                    guard !gap.isEmpty, gap.allSatisfy(\.isWhitespace) else { break }
-                    joinedLower += sourceTokens[end].lower
-                    allShortUpper = allShortUpper && isShortUppercaseToken(sourceTokens[end].original)
-                    let span = String(source[sourceTokens[start].start..<sourceTokens[end].end])
-                    ngrams.append(NGramJoin(
-                        originalSpan: span,
-                        joinedLower: joinedLower,
-                        isAcronymLike: allShortUpper
-                    ))
-                }
+        let matches = GlossaryMatcher.matches(in: source, vocabulary: vocabulary, maxTerms: maxMatchedGlossaryTerms)
+        var seen: Set<String> = []
+        var result: [String] = []
+        for match in matches {
+            let entry = "\(match.matchedText) -> \(match.canonicalTerm)"
+            if seen.insert(entry).inserted {
+                result.append(entry)
             }
         }
-
-        var mappings: [String] = []
-        for term in terms {
-            if mappings.count >= maxMatchedGlossaryTerms { break }
-            let shortAllCaps = isShortAllCapsAcronym(term)
-
-            // 1. Exact whole-word / phrase boundary match.
-            if shortAllCaps {
-                if containsWholeTerm(term, in: source) {
-                    mappings.append("\(term) -> \(term)")
-                    continue
-                }
-            } else if containsWholeTerm(term.lowercased(), in: sourceLower) {
-                mappings.append("\(term) -> \(term)")
-                continue
-            }
-
-            // 2. Exact adjacent 2...4 whole-word n-gram join (e.g., "X Pay" -> "X Pay -> XPay").
-            let collapsedTerm = wordTokens(in: term).map(\.lower).joined()
-            guard collapsedTerm.count >= 3 else { continue }
-            if let hit = ngrams.first(where: { join in
-                join.joinedLower == collapsedTerm && (!shortAllCaps || join.isAcronymLike)
-            }) {
-                mappings.append("\(hit.originalSpan) -> \(term)")
-            }
-        }
-        return mappings
+        return result
     }
 
     private static func buildUserMessage(
@@ -252,7 +232,30 @@ final class QwenIncrementalTranslator: IncrementalTranslatorProtocol, Sendable {
         context: [TranslationContextPair],
         partial: Bool,
         normalizedVocabulary: [String]
-    ) -> String {
+    ) -> (message: String, hasGlossaryBrackets: Bool) {
+        let trimmedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = GlossaryMatcher.matches(
+            in: trimmedSource,
+            normalizedTerms: normalizedVocabulary,
+            maxTerms: maxMatchedGlossaryTerms
+        )
+        let formattedSource: String
+        let uniqueTerms: [String]
+        if matches.isEmpty {
+            formattedSource = trimmedSource
+            uniqueTerms = []
+        } else {
+            formattedSource = GlossaryMatcher.rewrite(trimmedSource, matches: matches) { match in
+                "\(glossaryOpenBracket)\(match.canonicalTerm)\(glossaryCloseBracket)"
+            }
+            var seen: Set<String> = []
+            var ordered: [String] = []
+            for match in matches where seen.insert(match.canonicalTerm).inserted {
+                ordered.append(match.canonicalTerm)
+            }
+            uniqueTerms = ordered
+        }
+
         var lines: [String] = []
         if !context.isEmpty {
             lines.append("Previous context (reference only, do not re-translate):")
@@ -262,93 +265,43 @@ final class QwenIncrementalTranslator: IncrementalTranslatorProtocol, Sendable {
             }
             lines.append("")
         }
-        let mappings = matchGlossaryMappings(for: source, normalizedTerms: normalizedVocabulary)
-        if !mappings.isEmpty {
-            lines.append("Glossary (keep these exact English terms untranslated):")
-            lines.append(mappings.joined(separator: ", "))
-            lines.append("")
-        }
         lines.append(
             partial
                 ? "Translate this unfinished English fragment into Simplified Chinese (only what is spoken so far):"
                 : "Translate this English sentence into Simplified Chinese:"
         )
-        lines.append(source.trimmingCharacters(in: .whitespacesAndNewlines))
-        return lines.joined(separator: "\n")
+        lines.append(formattedSource)
+        if !uniqueTerms.isEmpty {
+            lines.append("")
+            lines.append(
+                "IMPORTANT: Keep these exact English terms untranslated verbatim (do NOT translate into Chinese, remove \(glossaryOpenBracket)\(glossaryCloseBracket)): \(uniqueTerms.joined(separator: ", "))"
+            )
+        }
+        return (lines.joined(separator: "\n"), !uniqueTerms.isEmpty)
     }
 
     func buildPrompt(source: String, context: [TranslationContextPair], partial: Bool) -> String {
+        buildPromptInfo(source: source, context: context, partial: partial).prompt
+    }
+
+    private func buildPromptInfo(
+        source: String,
+        context: [TranslationContextPair],
+        partial: Bool
+    ) -> (prompt: String, hasGlossaryBrackets: Bool) {
         let vocab = currentVocabulary
-        return template.render(
+        let built = Self.buildUserMessage(
+            source: source,
+            context: context,
+            partial: partial,
+            normalizedVocabulary: vocab
+        )
+        let prompt = template.render(
             system: systemPrompt,
-            user: Self.buildUserMessage(
-                source: source,
-                context: context,
-                partial: partial,
-                normalizedVocabulary: vocab
-            ),
+            user: built.message,
             assistantPreamble: assistantPreamble
         )
-    }
-
-    private struct WordToken {
-        let original: String
-        let lower: String
-        let start: String.Index
-        let end: String.Index
-    }
-
-    private static func isShortAllCapsAcronym(_ term: String) -> Bool {
-        term.count <= 4
-            && term.contains(where: \.isLetter)
-            && term == term.uppercased()
-            && !term.contains(where: \.isWhitespace)
-    }
-
-    private static func isShortUppercaseToken(_ token: String) -> Bool {
-        token.count <= 2 && token == token.uppercased() && token.contains(where: { $0.isLetter || $0.isNumber })
-    }
-
-    private static func wordTokens(in text: String) -> [WordToken] {
-        var tokens: [WordToken] = []
-        var idx = text.startIndex
-        while idx < text.endIndex {
-            if isWordChar(text[idx]) {
-                let start = idx
-                while idx < text.endIndex && isWordChar(text[idx]) {
-                    idx = text.index(after: idx)
-                }
-                let slice = String(text[start..<idx])
-                tokens.append(WordToken(original: slice, lower: slice.lowercased(), start: start, end: idx))
-            } else {
-                idx = text.index(after: idx)
-            }
-        }
-        return tokens
-    }
-
-    private static func containsWholeTerm(_ needle: String, in haystack: String) -> Bool {
-        guard !needle.isEmpty else { return false }
-        var searchStart = haystack.startIndex
-        while let range = haystack.range(of: needle, range: searchStart..<haystack.endIndex) {
-            let leftOK: Bool = if range.lowerBound == haystack.startIndex {
-                true
-            } else {
-                !isWordChar(haystack[haystack.index(before: range.lowerBound)])
-            }
-            let rightOK: Bool = if range.upperBound == haystack.endIndex {
-                true
-            } else {
-                !isWordChar(haystack[range.upperBound])
-            }
-            if leftOK && rightOK { return true }
-            searchStart = range.upperBound
-        }
-        return false
-    }
-
-    private static func isWordChar(_ ch: Character) -> Bool {
-        ch.isLetter || ch.isNumber
+        return (prompt, built.hasGlossaryBrackets)
     }
 
     func translate(_ text: String, context: [TranslationContextPair]) async throws -> String {
@@ -364,13 +317,39 @@ final class QwenIncrementalTranslator: IncrementalTranslatorProtocol, Sendable {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return targetPrefix }
 
-        let prompt = buildPrompt(source: trimmed, context: context, partial: partial) + targetPrefix
+        try Task.checkCancellation()
+        if let filler = SpokenFragment.fillerTranslation(trimmed) {
+            return targetPrefix.isEmpty ? filler : targetPrefix
+        }
+        let short = SpokenFragment.suppressesContext(trimmed)
+        let wordCount = SpokenFragment.wordCount(trimmed)
+        let tokenLimit = short ? min(maxTokens, max(16, wordCount * 10)) : maxTokens
+        let promptInfo = buildPromptInfo(source: trimmed, context: short ? [] : context, partial: partial)
+        let prompt = promptInfo.prompt + targetPrefix
         var stop = template.stopTokens
         if !targetPrefix.isEmpty {
             stop.append("\n")
         }
-        let generated = try await backend.complete(prompt: prompt, maxTokens: maxTokens, stop: stop)
-        return Self.cleanContinuation(targetPrefix: targetPrefix, generated: generated)
+        let generated = try await backend.complete(prompt: prompt, maxTokens: tokenLimit, stop: stop)
+        let result = Self.cleanContinuation(
+            targetPrefix: targetPrefix,
+            generated: generated,
+            stripGlossaryBrackets: promptInfo.hasGlossaryBrackets
+        )
+        if wordCount <= 3, targetPrefix.isEmpty, SpokenFragment.repeatsContext(result, context: context) {
+            let retry = buildPromptInfo(source: trimmed, context: [], partial: partial)
+            let generated = try await backend.complete(
+                prompt: retry.prompt, maxTokens: min(maxTokens, max(16, wordCount * 10)), stop: stop
+            )
+            let cleaned = Self.cleanContinuation(
+                targetPrefix: "", generated: generated, stripGlossaryBrackets: retry.hasGlossaryBrackets
+            )
+            guard !SpokenFragment.repeatsContext(cleaned, context: context) else {
+                throw QwenTranslatorError.invalidResponse
+            }
+            return cleaned
+        }
+        return result
     }
 
     // Leading output labels some LLMs prepend before a translation (English + CJK Unicode escapes).
@@ -380,15 +359,30 @@ final class QwenIncrementalTranslator: IncrementalTranslatorProtocol, Sendable {
     ]
     private static let wrappingQuotes = CharacterSet(charactersIn: "\"'\u{201C}\u{201D}\u{300C}\u{300D}")
 
-    static func cleanContinuation(targetPrefix: String, generated: String) -> String {
+    static func cleanContinuation(
+        targetPrefix: String,
+        generated: String,
+        stripGlossaryBrackets: Bool = false
+    ) -> String {
         let sanitizedPrefix = TranscriptText.stripNewlines(targetPrefix)
-        let firstLine: String
+        let rawFirstLine: String
         if sanitizedPrefix.isEmpty {
             let trimmedStart = generated.drop(while: \.isWhitespace)
-            firstLine = String(trimmedStart.prefix(while: { !$0.isNewline }))
+            rawFirstLine = String(trimmedStart.prefix(while: { !$0.isNewline }))
         } else {
-            firstLine = String(generated.prefix(while: { !$0.isNewline }))
+            rawFirstLine = String(generated.prefix(while: { !$0.isNewline }))
         }
+        let firstLine = stripGlossaryBrackets
+            ? rawFirstLine
+                .replacingOccurrences(
+                    of: "(?<=[A-Za-z0-9])[\u{300C}\u{300D}\\[\\]]+(?=[A-Za-z0-9])",
+                    with: " ", options: .regularExpression
+                )
+                .replacingOccurrences(of: glossaryOpenBracket, with: "")
+                .replacingOccurrences(of: glossaryCloseBracket, with: "")
+                .replacingOccurrences(of: "[", with: "")
+                .replacingOccurrences(of: "]", with: "")
+            : rawFirstLine
 
         let cleaned: String
         if sanitizedPrefix.isEmpty {

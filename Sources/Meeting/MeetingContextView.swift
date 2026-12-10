@@ -21,9 +21,21 @@ struct MeetingContextView: View {
                 }
                 .accessibilityElement(children: .contain)
             } label: {
-                Text("Context")
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(SameWaveColors.speakerColor(for: .remote(label: "S1")))
+                        .frame(width: 22, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(SameWaveColors.speakerColor(for: .remote(label: "S1")).opacity(0.13))
+                        )
+                    Text("Context")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(SameWaveColors.primaryText)
+                }
                 Text("Markdown for vocabulary extraction only.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(SameWaveColors.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(record.orderedDocuments) { document in

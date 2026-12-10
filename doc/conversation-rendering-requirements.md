@@ -10,7 +10,7 @@
 
 ## 2. Stabilized recognition and sentence boundaries
 
-- `SileroVADEngine` (`prerollSeconds = 0.4`, `minCommitSeconds = 1.0`, `decodeIntervalSeconds = 0.5`, `minSilenceSeconds = 0.4`, `maxSegmentSeconds = 20.0`) drives `VadChunkedASR` with real-time backpressure (`minGapFromCost = lastDecodeElapsed * 1.5`) and adaptive intervals in Power Saving Mode.
+- `SileroVADEngine` (`prerollSeconds = 0.4`, `minCommitSeconds = 1.0`, `decodeIntervalSeconds = 0.5`, `minSilenceSeconds = 0.65`, `maxSegmentSeconds = 20.0`) drives `VadChunkedASR` with real-time backpressure (`minGapFromCost = lastDecodeElapsed * 1.5`) and adaptive intervals in Power Saving Mode.
 - `HypothesisStabilizer` enforces word-level `LocalAgreement-2` with character-level tail alignment and holds back the trailing final word until a subsequent word arrives, keeping committed English monotonic and tentative English visually muted.
 - `SentenceTracker` closes a sentence when a committed word ends with `. ? !` (excluding abbreviations and single-letter initials) AND either another committed word follows or the VAD segment closes, and enforces `maxWords = 40` at clause boundaries.
 

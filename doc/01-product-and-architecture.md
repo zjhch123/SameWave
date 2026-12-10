@@ -93,6 +93,8 @@ Turning off AI synchronously asks app assembly to cancel the coordinator’s ins
 
 `CaptureCoordinator` orchestrates runtime work; `CaptionStore` is the only write boundary for the live conversation model. SwiftUI views primarily read observable state and invoke coordinator actions.
 
+The main control dock, floating subtitle hover bar, and Settings > General all route Audio Source changes through `CaptureCoordinator.setAudioSource(_:)`. Draft and paused changes update preferences without opening devices. Recording changes open the replacement before draining removed inputs, retain the shared local model stack, and commit the source/mute state only after capture starts successfully. Source and mute transitions share a lifecycle gate; Pause, End, and Quit wait before tearing down capture. Transient lifecycle states disable source controls.
+
 ## 5. Layers and responsibilities
 
 ### 5.1 App assembly
@@ -109,9 +111,11 @@ Turning off AI synchronously asks app assembly to cancel the coordinator’s ins
 - [`SystemAudioCaptureSCK.swift`](../Sources/Capture/SystemAudioCaptureSCK.swift): system audio → mono 16 kHz Float32 samples.
 - [`MicrophoneCapture.swift`](../Sources/Capture/MicrophoneCapture.swift): CoreAudio input device enumeration + `AVAudioEngine` capture with explicit device selection and hot switching.
 - [`SpeechVocabularySettings.swift`](../Sources/Capture/SpeechVocabularySettings.swift): English defaults, normalization, and UserDefaults persistence.
-- [`SherpaOnnxWrappers.swift`](../Sources/Engine/SherpaOnnxWrappers.swift): actor-isolated `SileroVADEngine`, shared `ParakeetRecognizer` (with `ParakeetBPEVocabGenerator` hotwords via `modified_beam_search`), and `TitaNetEmbedder`, each pinned to a QoS-configured `DispatchSerialQueue` executor.
-- [`OpusMTTranslator.swift`](../Sources/Engine/OpusMTTranslator.swift): actor-isolated CTranslate2 INT8 CPU Opus-MT en-zh draft translator.
-- [`LlamaServerManager.swift`](../Sources/Engine/LlamaServerManager.swift) & [`QwenIncrementalTranslator.swift`](../Sources/Engine/QwenIncrementalTranslator.swift): bundled `llama-server` lifecycle management, `--help` flag probing, ChatML + `<think>\n\n</think>\n\n` + Assistant Prefill + glossary injection.
+- [`SherpaOnnxWrappers.swift`](../Sources/Engine/SherpaOnnxWrappers.swift): actor-isolated `SileroVADEngine`, shared `ParakeetRecognizer` (with `ParakeetBPEVocabGenerator` hotwords via `modified_beam_search`, `hotwords_score = 2.5`), and `TitaNetEmbedder`, each pinned to a QoS-configured `DispatchSerialQueue` executor.
+- [`GlossaryMatcher.swift`](../Sources/Engine/GlossaryMatcher.swift): shared deterministic longest-span matcher supporting exact terms, plurals/possessives/inflections, dotted/Title-case acronym drift, and 2–4 word whitespace/hyphen joins with zero everyday-English false positives.
+- [`OpusMTTranslator.swift`](../Sources/Engine/OpusMTTranslator.swift): actor-isolated CTranslate2 INT8 CPU Opus-MT en-zh draft translator with `QX<n>` glossary placeholder protection and automatic raw fallback.
+- [`LlamaServerManager.swift`](../Sources/Engine/LlamaServerManager.swift) & [`QwenIncrementalTranslator.swift`](../Sources/Engine/QwenIncrementalTranslator.swift): bundled `llama-server` lifecycle management, `--help` flag probing, ChatML + `<think>\n\n</think>\n\n` + Assistant Prefill + inline bracketed recency glossary enforcement.
+- [`DesignTokens.swift`](../Sources/Shared/DesignTokens.swift): dynamic Light & Dark macOS 26 color tokens shared across SwiftUI views and `HistoryTranscriptView`'s AppKit `NSTextView`.
 - [`VadChunkedASR.swift`](../Sources/Engine/VadChunkedASR.swift), [`LocalAgreement.swift`](../Sources/Engine/LocalAgreement.swift), [`SentenceTracker.swift`](../Sources/Engine/SentenceTracker.swift), [`SpeakerDiarizer.swift`](../Sources/Engine/SpeakerDiarizer.swift), [`TranslationScheduler.swift`](../Sources/Engine/TranslationScheduler.swift), [`LocalSpeechPipeline.swift`](../Sources/Engine/LocalSpeechPipeline.swift): pure Swift 6 streaming pipeline.
 - [`ModelManager.swift`](../Sources/Engine/ModelManager.swift) & [`EngineSettings.swift`](../Sources/Engine/EngineSettings.swift): model manifest verification, HF/ModelScope speed probe and resumable failover downloads, and persisted engine/overlay preferences.
 
@@ -146,6 +150,7 @@ Turning off AI synchronously asks app assembly to cancel the coordinator’s ins
 ### 5.6 Presentation
 
 - [`MainView.swift`](../Sources/App/MainView.swift): three-column container, draggable Inspector width, long-lived translation-session attachment.
+  The inspector seam reserves one layout point at rest, hover, and drag. Its raised ten-point grab strip extends three points into the meeting pane and seven into the inspector, above adjacent native scrollbars; the wider hover highlight is an overlay and never reflows either pane.
 - [`MeetingSidebar.swift`](../Sources/App/MeetingSidebar.swift): SwiftData history query, selection, deletion, and per-meeting background AI activity.
 - [`MeetingStage.swift`](../Sources/App/MeetingStage.swift): preparation/live/history stage, header, timer, capture controls; `MeetingPreparationView.swift` edits owned preparation.
 - [`InsightInspector.swift`](../Sources/App/InsightInspector.swift): peer insight cards, live/history generation, independent saved versions, offline reading, and save retry.

@@ -101,7 +101,7 @@ actor SileroVADEngine: VADEngine {
     init(
         modelURL: URL,
         threshold: Float = 0.5,
-        minSilenceSeconds: Double = 0.4,
+        minSilenceSeconds: Double = VadChunkedConfig.defaultMinSilenceSeconds,
         powerSaving: Bool = false
     ) throws {
         guard FileManager.default.fileExists(atPath: modelURL.path) else {
@@ -192,7 +192,7 @@ actor ParakeetRecognizer: OfflineASRRecognizer {
     init(
         files: ModelFiles,
         hotwords: [String] = [],
-        hotwordsScore: Float = 2.0,
+        hotwordsScore: Float = 2.5,
         numThreads: Int = 2,
         powerSaving: Bool = false
     ) throws {

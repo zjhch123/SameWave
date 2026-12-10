@@ -346,7 +346,8 @@ actor TranslationScheduler {
             item.translationFailed = translateEnabled && sec.translationState == .failed
             item.fromPriorSession = true
             sentences[sec.id] = item
-            if item.translated && !sec.sourceText.isEmpty && !sec.targetText.isEmpty {
+            if item.translated && !sec.sourceText.isEmpty && !sec.targetText.isEmpty
+                && SpokenFragment.fillerTranslation(sec.sourceText) == nil {
                 contextHistory.append(TranslationContextPair(english: sec.sourceText, chinese: sec.targetText))
             }
         }
@@ -659,7 +660,7 @@ actor TranslationScheduler {
     ) async {
         guard !isStopped, let st = states[sid], !st.finalRequested, sentences[sid] != nil else { return }
         let prefix = st.zhCommitted.isEmpty ? (sentences[sid]?.zhCommitted ?? "") : st.zhCommitted
-        let context = recentContext()
+        let context = SpokenFragment.suppressesContext(source) ? [] : recentContext()
         let start = ContinuousClock.now
         do {
             let rawOutput = try await translator.continueTranslation(
@@ -713,11 +714,13 @@ actor TranslationScheduler {
         defer { states.removeValue(forKey: sid) }
         guard !isStopped, sentences[sid] != nil else { return }
         let prefix = states[sid]?.zhCommitted ?? sentences[sid]?.zhCommitted ?? ""
-        let context = recentContext()
+        let context = SpokenFragment.suppressesContext(text) ? [] : recentContext()
         let start = ContinuousClock.now
         do {
             let result: String
-            if config.finalMode == .continue {
+            if let filler = SpokenFragment.fillerTranslation(text) {
+                result = prefix.isEmpty ? filler : prefix
+            } else if config.finalMode == .continue {
                 result = try await llm.continueTranslation(
                     source: text,
                     targetPrefix: prefix,
@@ -742,7 +745,9 @@ actor TranslationScheduler {
                 sentences[sid] = view
                 bumpVersion()
             }
-            contextHistory.append(TranslationContextPair(english: text, chinese: cleaned))
+            if SpokenFragment.fillerTranslation(text) == nil {
+                contextHistory.append(TranslationContextPair(english: text, chinese: cleaned))
+            }
             let maxHistory = max(1, config.contextSentences)
             if contextHistory.count > maxHistory {
                 contextHistory.removeFirst(contextHistory.count - maxHistory)
