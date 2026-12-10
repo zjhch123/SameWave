@@ -24,10 +24,16 @@ struct MainView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if inspectorOpen {
-                InspectorResizeHandle(width: $inspectorWidth, minWidth: 248, maxWidth: 620)
+                Color.clear.frame(width: 1)
                 InsightInspector(coordinator: coordinator)
                     .frame(width: inspectorWidth)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if inspectorOpen {
+                InspectorResizeHandle(width: $inspectorWidth, minWidth: 248, maxWidth: 620)
+                    .offset(x: -inspectorWidth + 6)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -46,12 +52,19 @@ struct InspectorResizeHandle: View {
     @State private var isHovering = false
 
     var body: some View {
-        Rectangle()
-            .fill(isHovering || startWidth != nil ? SameWaveColors.accent.opacity(0.45) : SameWaveColors.borderSubtle)
-            .frame(width: isHovering || startWidth != nil ? 2 : 1)
+        Color.clear
+            .frame(width: 10)
             .frame(maxHeight: .infinity)
-            .overlay(Color.clear.frame(width: 10).contentShape(Rectangle()))
+            .contentShape(Rectangle())
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(isHovering || startWidth != nil ? SameWaveColors.accent.opacity(0.45) : SameWaveColors.borderSubtle)
+                    .frame(width: isHovering || startWidth != nil ? 2 : 1)
+                    .offset(x: isHovering || startWidth != nil ? 2.5 : 3)
+                    .allowsHitTesting(false)
+            }
             .onHover { isInside in
+                guard isHovering != isInside else { return }
                 isHovering = isInside
                 if isInside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
             }
@@ -64,5 +77,11 @@ struct InspectorResizeHandle: View {
                     }
                     .onEnded { _ in startWidth = nil }
             )
+            .onDisappear {
+                if isHovering {
+                    NSCursor.pop()
+                    isHovering = false
+                }
+            }
     }
 }

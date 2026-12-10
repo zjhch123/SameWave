@@ -6,6 +6,43 @@ import XCTest
 
 @MainActor
 final class SettingsPresentationTests: XCTestCase {
+    func testInspectorGrabStripHitTestingStaysAboveHistoryScrollerWithoutChangingLayout() async throws {
+        let inspectorWidth = 296.0
+        let host = NSHostingView(rootView: HStack(spacing: 0) {
+            HistoryTranscriptView(text: NSAttributedString(string: String(repeating: "Transcript line.\n", count: 100)))
+            Color.clear.frame(width: 1)
+            Color.clear.frame(width: inspectorWidth)
+        }.overlay(alignment: .trailing) {
+            InspectorResizeHandle(width: .constant(inspectorWidth), minWidth: 248, maxWidth: 620)
+                .offset(x: -inspectorWidth + 6)
+        })
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 500),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        await Task.yield()
+        host.layoutSubtreeIfNeeded()
+
+        func historyView(in view: NSView) -> HistoryTextScrollView? {
+            if let history = view as? HistoryTextScrollView { return history }
+            return view.subviews.lazy.compactMap { historyView(in: $0) }.first
+        }
+        let history = try XCTUnwrap(historyView(in: host))
+        XCTAssertEqual(history.frame.width, 703, accuracy: 0.1)
+        for offset in [-2.0, 0, 6.0] {
+            let before = history.frame
+            let seam = history.convert(NSPoint(x: history.bounds.maxX, y: 250), to: nil)
+            let point = host.convert(NSPoint(x: seam.x + offset, y: seam.y), from: nil)
+            let target = try XCTUnwrap(host.hitTest(point))
+            XCTAssertFalse(target === history || target.isDescendant(of: history),
+                           "Grab offset \(offset) must hit SwiftUI's handle, not the native history scrollbar")
+            XCTAssertEqual(history.frame, before, "Hit testing must not change either pane's geometry")
+        }
+    }
+
     func testDefaultInsightEditorCancelSaveAndFailedSaveStayScopedToTheItem() async throws {
         let defaults = Phase2Fixture.defaults(self)
         let settings = DefaultInsightSettings(defaults: defaults)

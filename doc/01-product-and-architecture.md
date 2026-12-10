@@ -150,6 +150,7 @@ The main control dock, floating subtitle hover bar, and Settings > General all r
 ### 5.6 Presentation
 
 - [`MainView.swift`](../Sources/App/MainView.swift): three-column container, draggable Inspector width, long-lived translation-session attachment.
+  The inspector seam reserves one layout point at rest, hover, and drag. Its raised ten-point grab strip extends three points into the meeting pane and seven into the inspector, above adjacent native scrollbars; the wider hover highlight is an overlay and never reflows either pane.
 - [`MeetingSidebar.swift`](../Sources/App/MeetingSidebar.swift): SwiftData history query, selection, deletion, and per-meeting background AI activity.
 - [`MeetingStage.swift`](../Sources/App/MeetingStage.swift): preparation/live/history stage, header, timer, capture controls; `MeetingPreparationView.swift` edits owned preparation.
 - [`InsightInspector.swift`](../Sources/App/InsightInspector.swift): peer insight cards, live/history generation, independent saved versions, offline reading, and save retry.
