@@ -49,6 +49,7 @@ final class VocabularyImportController {
 
     var isAvailable: Bool { aiSettings.isAvailable }
     var settingsActionTitle: String { aiSettings.settingsActionTitle }
+    var isEnabled: Bool { aiSettings.isEnabled }
     var isRunning: Bool { state == .preparing || state == .generating }
     var completedCount: Int { requests.filter { $0.status != .pending }.count }
     var incompleteCount: Int { requests.filter { $0.status != .succeeded }.count }

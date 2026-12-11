@@ -6,6 +6,100 @@ import XCTest
 
 @MainActor
 final class SettingsPresentationTests: XCTestCase {
+    func testInsightRemovalAlertsRequireConfirmationAndKeepStandardEscapeCancellation() async throws {
+        let history = try Phase2Fixture.history()
+        let record = try history.createDraft()
+        let defaults = DefaultInsightSettings(defaults: Phase2Fixture.defaults(self))
+        func buttons(in view: NSView) -> [NSButton] {
+            (view as? NSButton).map { [$0] } ?? view.subviews.flatMap { buttons(in: $0) }
+        }
+        for isDefault in [false, true] {
+            for (theme, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                let template = InsightTemplate(title: "Delivery Risks", prompt: "Review delivery risks")
+                if isDefault { try defaults.save(template) }
+                else {
+                    let definition = InsightDefinition(title: template.title, prompt: template.prompt)
+                    definition.id = template.id
+                    definition.record = record
+                    history.context.insert(definition)
+                    try history.save()
+                }
+                let presentation = InsightRemovalPresentation()
+                var removals = 0
+                let window = testWindow()
+                window.appearance = NSAppearance(named: name)
+                window.contentViewController = NSHostingController(rootView:
+                    Text(isDefault ? "Default Insights" : "Meeting Preparation").frame(width: 620, height: 540)
+                        .modifier(InsightRemovalConfirmation(
+                            state: Binding(get: { presentation.state }, set: { presentation.state = $0 }),
+                            isDefault: isDefault, remove: { item in
+                                if isDefault { try defaults.remove(id: item.id) }
+                                else {
+                                    history.context.delete(try XCTUnwrap(record.definitions.first { $0.id == item.id }))
+                                    try history.save()
+                                }
+                                removals += 1
+                            }, onError: { XCTFail($0.localizedDescription) })))
+                defer { window.close() }
+                presentation.state.request(template)
+                try await Phase2Fixture.waitUntil { window.attachedSheet != nil }
+                let sheet = try XCTUnwrap(window.attachedSheet)
+                let nativeButtons = buttons(in: try XCTUnwrap(sheet.contentView))
+                XCTAssertEqual(nativeButtons.filter { $0.title == String(localized: "Remove") }.count, 1)
+                XCTAssertEqual(nativeButtons.filter { $0.title == String(localized: "Cancel") }.count, 1)
+                XCTAssertFalse(nativeButtons.contains { $0.keyEquivalent == "\r" })
+                sheet.makeKeyAndOrderFront(nil)
+                sheet.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber, context: nil,
+                    characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)))
+                await Task.yield()
+                XCTAssertEqual(removals, 0)
+                XCTAssertTrue(window.attachedSheet === sheet)
+                try await Task.sleep(for: .milliseconds(350))
+                sheet.displayIfNeeded()
+                let view = try XCTUnwrap(sheet.contentView)
+                let nativeImage = try XCTUnwrap(NSImage(data: view.dataWithPDF(inside: view.bounds)))
+                let image = NSImage(size: view.bounds.size)
+                image.lockFocus()
+                try XCTUnwrap(NSAppearance(named: name)).performAsCurrentDrawingAppearance {
+                    NSColor.windowBackgroundColor.setFill()
+                    NSBezierPath(rect: view.bounds).fill()
+                    nativeImage.draw(in: view.bounds, from: .zero, operation: .sourceOver, fraction: 1)
+                    for button in nativeButtons {
+                        if let context = NSGraphicsContext.current?.cgContext, let layer = button.layer {
+                            let frame = view.convert(button.bounds, from: button)
+                            context.saveGState()
+                            context.translateBy(x: frame.minX, y: frame.maxY)
+                            context.scaleBy(x: 1, y: -1)
+                            layer.render(in: context)
+                            context.restoreGState()
+                        }
+                    }
+                }
+                image.unlockFocus()
+                let composite = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(image.tiffRepresentation)))
+                if ProcessInfo.processInfo.environment["SAMEWAVE_DUMP_ISSUES_AUDIT"] == "1" {
+                    let directory = URL(filePath: "/tmp/samewave-issues-audit", directoryHint: .isDirectory)
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try XCTUnwrap(composite.representation(using: .png, properties: [:]))
+                        .write(to: directory.appending(path: "issues-remove-\(isDefault ? "default" : "meeting")-\(theme)-\(Bundle.main.preferredLocalizations.first == "zh-Hans" ? "zh" : "en").png"))
+                }
+                sheet.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber, context: nil,
+                    characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+                try await Phase2Fixture.waitUntil { window.attachedSheet == nil }
+                XCTAssertEqual(removals, 0)
+                presentation.state.request(template)
+                try await Phase2Fixture.waitUntil { window.attachedSheet != nil }
+                let confirmation = try XCTUnwrap(window.attachedSheet?.contentView)
+                try XCTUnwrap(buttons(in: confirmation).first { $0.title == String(localized: "Remove") }).performClick(nil)
+                try await Phase2Fixture.waitUntil { window.attachedSheet == nil }
+                XCTAssertEqual(removals, 1)
+                XCTAssertNil(presentation.state.pending)
+            }
+        }
+    }
+
     func testInspectorGrabStripHitTestingStaysAboveHistoryScrollerWithoutChangingLayout() async throws {
         let inspectorWidth = 296.0
         let host = NSHostingView(rootView: HStack(spacing: 0) {
@@ -428,6 +522,11 @@ final class SettingsPresentationTests: XCTestCase {
 @MainActor @Observable
 private final class PreparationPresentation {
     var isPresented = false
+}
+
+@MainActor @Observable
+private final class InsightRemovalPresentation {
+    var state = InsightRemovalState()
 }
 
 private struct SettingsTestSurface: View {

@@ -28,12 +28,12 @@ final class InsightPresentationTests: XCTestCase {
         try history.save()
         palette.include(record.orderedDefinitions.map(\.id))
         overview.title = "Renamed default"
-        XCTAssertEqual(record.insightReadingOrder.map(\.id), [newer.id, older.id, overview.id])
+        XCTAssertEqual(record.orderedDefinitions.map(\.id), [newer.id, older.id, overview.id])
         XCTAssertEqual(palette.slots[overview.id], 0)
-        XCTAssertEqual(palette.slots[newer.id], 2)
+        XCTAssertEqual(palette.slots[newer.id], 1)
         history.context.delete(overview)
         try history.save()
-        XCTAssertEqual(record.insightReadingOrder.map(\.id), [newer.id, older.id])
+        XCTAssertEqual(record.orderedDefinitions.map(\.id), [newer.id, older.id])
     }
 
     func testCardsKeepIndependentHistoryAndExpansionThroughNewResults() throws {

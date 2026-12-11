@@ -21,10 +21,6 @@ struct InsightCardPalette {
 }
 
 extension MeetingRecord {
-    /// Overview is created with the draft. New user definitions appear above it,
-    /// without tying priority to an editable title or changing scheduling order.
-    var insightReadingOrder: [InsightDefinition] { orderedDefinitions.reversed() }
-
     var archivedInsightConfigurations: [InsightConfiguration] {
         var seen = Set(definitions.map(\.id) + [InsightConfiguration.summary.id])
         return insightSnapshots.sorted { $0.requestedAt > $1.requestedAt }.compactMap { snapshot in

@@ -1,6 +1,7 @@
 import Foundation
 import CoreData
 import SwiftData
+import OSLog
 
 /// A persisted meeting session. Stored via SwiftData (native, on-device, backed by
 /// SQLite in Application Support — no third-party dependency, ASCII path). Its lines
@@ -37,6 +38,8 @@ final class MeetingRecord {
     /// Cached glossary (term → suggested Chinese / keep-original) from the last refine,
     /// as JSON. Fed back into the next refine so terminology stays consistent.
     var glossaryJSON: String?
+    /// Recognize untouched meeting-owned defaults without comparing against later Settings edits.
+    var defaultInsightTemplatesData: Data?
 
     /// The transcript lines, ordered by `orderIndex`. Deleting the record deletes them.
     @Relationship(deleteRule: .cascade, inverse: \TranscriptLine.record)
@@ -214,6 +217,7 @@ final class MeetingHistoryStore {
     }
 
     let container: ModelContainer
+    let documentsDirectory: URL?
 
     static func persistentConfiguration(
         applicationSupportDirectory: URL = .applicationSupportDirectory
@@ -224,6 +228,8 @@ final class MeetingHistoryStore {
     }
 
     init(configuration: ModelConfiguration) throws {
+        documentsDirectory = configuration.isStoredInMemoryOnly ? nil
+            : configuration.url.deletingLastPathComponent().appending(path: "MeetingDocuments", directoryHint: .isDirectory)
         let schema = Schema([MeetingRecord.self, TranscriptLine.self, MeetingDocument.self,
                              MeetingVocabularyTerm.self, InsightDefinition.self, InsightSnapshot.self])
         if !configuration.isStoredInMemoryOnly,
@@ -340,8 +346,20 @@ final class MeetingHistoryStore {
     }
 
     func delete(_ record: MeetingRecord) throws {
+        let directory = documentsDirectory?.appending(path: record.id.uuidString, directoryHint: .isDirectory)
         context.delete(record)
         try save()
+        if let directory { removeManagedDocumentItem(at: directory) }
+    }
+
+    func removeManagedDocumentItem(at url: URL) {
+        if FileManager.default.fileExists(atPath: url.path) {
+            do { try FileManager.default.removeItem(at: url) }
+            catch {
+                Logger(subsystem: "com.plus.samewave", category: "MeetingDocuments")
+                    .error("Saved document removal committed, but file cleanup failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     /// Restore only the affected fields if this write fails; other meeting work is independent.

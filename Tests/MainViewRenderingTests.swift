@@ -7,6 +7,141 @@ import XCTest
 
 @MainActor
 final class MainViewRenderingTests: XCTestCase {
+    private var validatesAccessibility = false
+
+    func testRemainingIssuesLightAndDark() async throws {
+        try await renderRemainingIssueSurfaces()
+    }
+
+    func testRemainingIssuesNativeAccessibilityWhenUnlocked() async throws {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        try XCTSkipIf(session?["CGSSessionScreenIsLocked"] as? Bool == true,
+                      "The screen is locked; native accessibility requires an unlocked WindowServer session.")
+        validatesAccessibility = true
+        defer { validatesAccessibility = false }
+        try await renderRemainingIssueSurfaces()
+    }
+
+    private func renderRemainingIssueSurfaces() async throws {
+        let defaults = Phase2Fixture.defaults(self)
+        defaults.set(true, forKey: "inspectorOpen")
+        defaults.set(300.0, forKey: "inspectorWidth")
+        let history = try Phase2Fixture.history()
+        let ai = AISettings(defaults: defaults, initialAPIKey: "test-key")
+        let vocabulary = SpeechVocabularySettings(defaults: defaults)
+        let coordinator = CaptureCoordinator(speechVocabularySettings: vocabulary, defaults: defaults)
+        coordinator.history = history
+        coordinator.insights = InsightEngine(settings: ai, history: history)
+        let navigation = Phase2Fixture.settingsNavigation(ai, defaults: defaults)
+        let record = try history.createDraft(translateToChinese: false, insightTemplates: [
+            .init(title: "Delivery Risks", prompt: "Review delivery risks"),
+            .init(title: "Decisions", prompt: "Review decisions")
+        ])
+        record.userTitle = "Weekly Planning"
+        var section = Section(id: 0, speaker: .mine)
+        section.committedSource = ["Original planning transcript."]
+        try history.finish(record, sections: [section], endedAt: .now)
+        record.refinedAt = .now
+        record.lines[0].refinedSource = "Saved refined transcript."
+        try history.save()
+        try history.appendInsight(.init(id: UUID(),
+            input: Phase2Fixture.input(record: record, configuration: record.orderedDefinitions[0].configuration, kind: .manual),
+            completedAt: .now, result: .init(conclusion: "Saved analysis stays readable.", points: [])))
+        try history.appendInsight(.init(id: UUID(),
+            input: Phase2Fixture.input(record: record), completedAt: .now,
+            result: .init(conclusion: "Saved meeting summary.", points: [],
+                summary: .init(topics: ["Saved meeting summary."], decisions: [], actionItems: [], openQuestions: [], suggestions: []))))
+        try history.attach([.init(fileName: "planning.md", content: "# Planning context")], to: record)
+        try history.replaceVocabulary(["SameWave", "Roadmap"], in: record)
+        let draft = try history.createMeeting(inheritingFrom: record)
+        try navigation.defaultInsights.save(.init(title: "Delivery Risks", prompt: "Review risks"))
+        let chinese = Bundle.main.preferredLocalizations.first == "zh-Hans"
+        let suffix = chinese ? "zh" : "en"
+        for (theme, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            let appearance = NSAppearance(named: name)
+            for enabled in [true, false] {
+                ai.isEnabled = enabled
+                defaults.set(true, forKey: "inspectorOpen")
+                coordinator.selectedHistoryRecord = record
+                let generationIDs = ["stage.refineButton", "inspector.aiSettingsButton", "inspector.generateAll"]
+                    + record.orderedDefinitions.map { "insight.generate.\($0.id)" }
+                    + ["insight.generate.\(InsightConfiguration.summary.id)"]
+                try await render(MainView(coordinator: coordinator).defaultAppStorage(defaults)
+                    .environment(ai).environment(navigation).modelContainer(history.container),
+                    size: NSSize(width: 1160, height: 800), name: "issues-main-ai-\(enabled)-\(theme)-\(suffix)",
+                    expectedLabels: ["Saved refined transcript.", "Saved analysis stays readable."]
+                        + [String(localized: "Settings"), String(localized: "Original"), String(localized: "Refined")],
+                    absentLabels: enabled ? [] : ["Generate", "Refresh", "Enable AI Services", "Configure AI Services", "生成", "刷新", "启用 AI 服务", "配置 AI 服务"],
+                    appearance: appearance,
+                    expectedAccessibilityIDs: ["sidebar.settingsButton"] + (enabled ? generationIDs : []),
+                    absentAccessibilityIDs: enabled ? [] : generationIDs)
+            }
+            defaults.set(false, forKey: "inspectorOpen")
+            try await render(MainView(coordinator: coordinator).defaultAppStorage(defaults)
+                .environment(ai).environment(navigation).modelContainer(history.container),
+                size: NSSize(width: 1000, height: 640), name: "issues-collapsed-\(theme)-\(suffix)",
+                expectedLabels: chinese ? ["设置", "Saved refined transcript."] : ["Settings", "Saved refined transcript."],
+                absentLabels: ["Custom Insights", "自定义洞察"], appearance: appearance,
+                expectedAccessibilityIDs: ["sidebar.settingsButton"])
+            try await render(MeetingPreparationView(record: draft, history: history,
+                editor: coordinator.vocabularyEditor(for: draft, settings: ai), onDone: {})
+                .environment(navigation), size: NSSize(width: 620, height: 900),
+                name: "issues-preparation-\(theme)-\(suffix)",
+                expectedLabels: (chinese ? ["继承配置", "Delivery Risks", "Decisions", "编辑"]
+                    : ["Inherit Setup", "Delivery Risks", "Decisions", "Edit"])
+                    + [String(localized: "Attach Markdown…").replacingOccurrences(of: "…", with: "")],
+                absentLabels: ["Enable AI Services", "启用 AI 服务"], appearance: appearance,
+                expectedAccessibilityIDs: draft.orderedDefinitions.flatMap { definition in
+                    ["insight.edit.\(definition.id)", "insight.moveUp.\(definition.id)",
+                     "insight.moveDown.\(definition.id)", "insight.remove.\(definition.id)"]
+                })
+            navigation.selectedTab = .insights
+            try await render(SettingsView().environment(navigation), size: NSSize(width: 600, height: 540),
+                name: "issues-defaults-\(theme)-\(suffix)",
+                expectedLabels: chinese ? ["默认洞察", "Delivery Risks", "编辑"] : ["Default Insights", "Delivery Risks", "Edit"],
+                appearance: appearance,
+                expectedAccessibilityIDs: navigation.defaultInsights.templates.flatMap { template in
+                    ["insight.edit.\(template.id)", "insight.moveUp.\(template.id)",
+                     "insight.moveDown.\(template.id)", "insight.remove.\(template.id)"]
+                })
+            try await render(VocabularyEditorView(editor: coordinator.vocabularyEditor(for: draft, settings: ai),
+                meetingDocuments: draft.orderedDocuments.map(\.source)).environment(navigation),
+                size: NSSize(width: 600, height: 540), name: "issues-vocabulary-off-\(theme)-\(suffix)",
+                expectedLabels: [String(localized: "Add Terms"), "planning.md"],
+                absentLabels: ["Extract Vocabulary", "Enable AI Services", "Configure AI Services", "提取词汇", "启用 AI 服务", "配置 AI 服务"],
+                appearance: appearance, expectedAccessibilityIDs: ["vocabulary.addTerms"],
+                absentAccessibilityIDs: ["vocabulary.extract"])
+        }
+        try history.moveDefinition(id: XCTUnwrap(record.orderedDefinitions.last?.id), to: 0, in: record)
+        try await render(InsightInspector(coordinator: coordinator).defaultAppStorage(defaults)
+            .environment(ai).environment(navigation), size: NSSize(width: 300, height: 900),
+            name: "issues-reordered-inspector-\(suffix)",
+            expectedLabels: ["Delivery Risks", "Decisions", "Saved analysis stays readable."],
+            appearance: NSAppearance(named: .aqua), orderedLabels: ("Decisions", "Delivery Risks"))
+        let emptyHistory = try Phase2Fixture.history()
+        let emptyCoordinator = CaptureCoordinator(speechVocabularySettings: vocabulary, defaults: defaults)
+        try await render(MeetingSidebar(coordinator: emptyCoordinator, selectedRecord: .constant(nil))
+            .environment(navigation).modelContainer(emptyHistory.container),
+            size: NSSize(width: 240, height: 400), name: "issues-empty-sidebar-\(suffix)",
+            expectedLabels: [String(localized: "Settings"), String(localized: "No meetings yet")],
+            expectedAccessibilityIDs: ["sidebar.settingsButton"])
+        ai.isEnabled = true
+        ai.selectedProviderID = "custom"
+        ai.customAPIAddress = ""
+        XCTAssertFalse(ai.isConfigured)
+        defaults.set(true, forKey: "inspectorOpen")
+        try await render(MainView(coordinator: coordinator).defaultAppStorage(defaults)
+            .environment(ai).environment(navigation).modelContainer(history.container),
+            size: NSSize(width: 1160, height: 800), name: "issues-unconfigured-\(suffix)",
+            expectedLabels: [chinese ? "配置" : "Configure", "Saved analysis stays readable."],
+            absentLabels: [String(localized: "Enable AI Services")], appearance: NSAppearance(named: .aqua))
+        try await render(VocabularyEditorView(editor: coordinator.vocabularyEditor(for: draft, settings: ai),
+            meetingDocuments: draft.orderedDocuments.map(\.source)).environment(navigation),
+            size: NSSize(width: 600, height: 540), name: "issues-vocabulary-unconfigured-\(suffix)",
+            expectedLabels: chinese ? ["配置", "提取词汇"] : ["Configure", "Extract Vocabulary"],
+            absentLabels: [String(localized: "Enable AI Services")], appearance: NSAppearance(named: .aqua))
+    }
+
     func testAudioSourceControlsInDraftAndPausedLightAndDark() async throws {
         let defaults = Phase2Fixture.defaults(self)
         let settings = EngineSettings(defaults: defaults)
@@ -326,6 +461,7 @@ final class MainViewRenderingTests: XCTestCase {
         coordinator.history = history
         coordinator.selectedHistoryRecord = record
         try await render(MeetingSidebar(coordinator: coordinator, selectedRecord: .constant(record))
+            .environment(Phase2Fixture.settingsNavigation(AISettings(defaults: defaults), defaults: defaults))
             .modelContainer(history.container), size: NSSize(width: 240, height: 400), name: "v2-user-title-sidebar",
             expectedLabels: ["User named meeting", record.displayDate])
     }
@@ -1241,7 +1377,9 @@ final class MainViewRenderingTests: XCTestCase {
     private func render<V: View>(_ view: V, size: NSSize, name: String,
                                  expectedLabels: [String] = [], absentLabels: [String] = [],
                                  alignedLabels: (String, String)? = nil, appearance: NSAppearance? = nil,
-                                 textRegion: CGRect? = nil) async throws {
+                                 textRegion: CGRect? = nil, expectedAccessibilityIDs: [String] = [],
+                                 absentAccessibilityIDs: [String] = [],
+                                 orderedLabels: (String, String)? = nil) async throws {
         let host = NSHostingView(rootView: view
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .background(Color(nsColor: .windowBackgroundColor)))
@@ -1252,11 +1390,24 @@ final class MainViewRenderingTests: XCTestCase {
         window.appearance = appearance
         window.contentView = host
         defer { window.close() }
+        if validatesAccessibility && (!expectedAccessibilityIDs.isEmpty || !absentAccessibilityIDs.isEmpty) { window.orderFront(nil) }
         await Task.yield()
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(host.bounds.size, size)
         try capture(host, name: name)
         try savePNG(host, name: name)
+        if validatesAccessibility && (!expectedAccessibilityIDs.isEmpty || !absentAccessibilityIDs.isEmpty) {
+            var visited = Set<ObjectIdentifier>()
+            func identifiers(_ value: Any) -> [String] {
+                guard let element = value as? any NSAccessibilityProtocol,
+                      visited.insert(ObjectIdentifier(element)).inserted else { return [] }
+                return (element.accessibilityIdentifier().map { [$0] } ?? [])
+                    + (element.accessibilityChildren() ?? []).flatMap { identifiers($0) }
+            }
+            let ids = Set(identifiers(window) + identifiers(host))
+            for id in expectedAccessibilityIDs { XCTAssertTrue(ids.contains(id), "Missing native accessible control \(id) in \(ids)") }
+            for id in absentAccessibilityIDs { XCTAssertFalse(ids.contains(id), "Unexpected native accessible control \(id)") }
+        }
         if !expectedLabels.isEmpty || !absentLabels.isEmpty {
             // OCR normalizes typographic spaces and reports wrapped labels as separate lines.
             func normalized(_ value: String) -> String { value.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
@@ -1272,6 +1423,14 @@ final class MainViewRenderingTests: XCTestCase {
             XCTAssertEqual(heading.boundingBox.minY, button.boundingBox.minY, accuracy: 0.015,
                            "The preparation title and Done must share a header row")
             XCTAssertGreaterThan(heading.boundingBox.minY, 0.9, "No empty row above the heading")
+        }
+        if let (first, second) = orderedLabels {
+            let observations = try visibleTextObservations(host)
+            func top(_ label: String) throws -> CGFloat {
+                try XCTUnwrap(observations.filter { $0.topCandidates(1).first?.string.contains(label) == true }
+                    .map(\.boundingBox.midY).max())
+            }
+            XCTAssertGreaterThan(try top(first), try top(second), "Inspector cards must follow the persisted preparation order")
         }
     }
 
@@ -1312,6 +1471,12 @@ final class MainViewRenderingTests: XCTestCase {
         if name.hasPrefix("source-switch-"),
            ProcessInfo.processInfo.environment["SAMEWAVE_DUMP_SOURCE_SWITCH_AUDIT"] == "1" {
             let directory = URL(filePath: "/tmp/samewave-source-switch-audit", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: directory.appending(path: "\(name).png"))
+        }
+        if name.hasPrefix("issues-"),
+           ProcessInfo.processInfo.environment["SAMEWAVE_DUMP_ISSUES_AUDIT"] == "1" {
+            let directory = URL(filePath: "/tmp/samewave-issues-audit", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try data.write(to: directory.appending(path: "\(name).png"))
         }

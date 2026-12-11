@@ -76,6 +76,7 @@ struct InsightResultCard: View {
                 .help(isFailed ? String(localized: "Retry \(configuration.displayTitle)")
                       : String(localized: "Regenerate \(configuration.displayTitle)"))
                 .accessibilityLabel("Generate \(configuration.displayTitle)")
+                .accessibilityIdentifier("insight.generate.\(configuration.id)")
         }
     }
 
@@ -158,8 +159,12 @@ struct InsightResultCard: View {
         case .cancelled:
             Text("Update stopped").font(.system(size: 10)).foregroundStyle(CaptionsView.muted)
         case .saved, .none:
-            if !usesSections || automatic {
-                Text(generate == nil ? String(localized: "Saved history") : (automatic ? String(localized: "Automatic updates on") : String(localized: "Manual")))
+            if generate == nil {
+                if !snapshots.isEmpty && !usesSections {
+                    Text("Saved history").font(.system(size: 10)).foregroundStyle(CaptionsView.muted)
+                }
+            } else if !usesSections || automatic {
+                Text(automatic ? String(localized: "Automatic updates on") : String(localized: "Manual"))
                     .font(.system(size: 10)).foregroundStyle(CaptionsView.muted)
             }
         }

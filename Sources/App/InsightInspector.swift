@@ -18,15 +18,18 @@ struct InsightInspector: View {
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(SameWaveColors.primaryText)
                 Spacer()
-                Button { settingsNavigation.openAISettings() } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(SameWaveColors.secondaryText)
-                        .frame(width: 26, height: 26)
+                if aiSettings.isEnabled {
+                    Button { settingsNavigation.openAISettings() } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(SameWaveColors.secondaryText)
+                            .frame(width: 26, height: 26)
+                    }
+                    .buttonStyle(.plain)
+                    .help("AI Service Settings")
+                    .accessibilityLabel("AI Service Settings")
+                    .accessibilityIdentifier("inspector.aiSettingsButton")
                 }
-                .buttonStyle(.plain)
-                .help("AI Service Settings")
-                .accessibilityLabel("AI Service Settings")
             }
             .frame(height: 48)
             .padding(.horizontal, 16)
@@ -40,9 +43,13 @@ struct InsightInspector: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if !aiSettings.isAvailable {
                             VStack(alignment: .leading, spacing: 6) {
-                                Button(aiSettings.settingsActionTitle) { settingsNavigation.openAISettings() }
-                                    .font(.caption.weight(.medium))
-                                    .controlSize(.small)
+                                if aiSettings.isEnabled {
+                                    Button(aiSettings.settingsActionTitle) { settingsNavigation.openAISettings() }
+                                        .font(.caption.weight(.medium))
+                                        .controlSize(.small)
+                                } else {
+                                    Text("AI services are off.").font(.caption.weight(.medium))
+                                }
                                 Text("Saved results are available offline.")
                                     .font(.system(size: 11))
                                     .foregroundStyle(SameWaveColors.secondaryText)
@@ -65,7 +72,7 @@ struct InsightInspector: View {
                         } else {
                             customInsightsHeader(record)
                         }
-                        ForEach(record.insightReadingOrder) { definition in
+                        ForEach(record.orderedDefinitions) { definition in
                             card(definition.configuration, record: record,
                                  tone: palettes[record.id]?.slots[definition.id] ?? 0,
                                  automatic: definition.automaticallyUpdates)
@@ -113,16 +120,19 @@ struct InsightInspector: View {
             Text("Custom Insights").font(.system(size: 11, weight: .medium))
                 .foregroundStyle(CaptionsView.muted)
             Spacer(minLength: 0)
-            if generating { ProgressView().controlSize(.mini) }
-            Button(generating ? String(localized: "Stop") : String(localized: "Generate")) {
-                if generating { coordinator.insights?.cancelBatch(record.id) }
-                else { coordinator.generateAllInsights() }
+            if aiSettings.isEnabled {
+                if generating { ProgressView().controlSize(.mini) }
+                Button(generating ? String(localized: "Stop") : String(localized: "Generate")) {
+                    if generating { coordinator.insights?.cancelBatch(record.id) }
+                    else { coordinator.generateAllInsights() }
+                }
+                .controlSize(.small)
+                .disabled(!generating && (!aiSettings.isAvailable || coordinator.isTransitioning
+                    || coordinator.insights?.canGenerateAll(record) != true))
+                .help(generating ? String(localized: "Stop generating custom insights") : String(localized: "Generate all custom insights"))
+                .accessibilityLabel(generating ? String(localized: "Stop all custom insights") : String(localized: "Generate all custom insights"))
+                .accessibilityIdentifier("inspector.generateAll")
             }
-            .controlSize(.small)
-            .disabled(!generating && (!aiSettings.isAvailable || coordinator.isTransitioning
-                || coordinator.insights?.canGenerateAll(record) != true))
-            .help(generating ? String(localized: "Stop generating custom insights") : String(localized: "Generate all custom insights"))
-            .accessibilityLabel(generating ? String(localized: "Stop all custom insights") : String(localized: "Generate all custom insights"))
         }
     }
 
@@ -142,10 +152,11 @@ struct InsightInspector: View {
                 && coordinator.insights?.batchMeetingIDs.contains(record.id) != true
                 && record.meetingStatus != .draft && (!isSummary || record.meetingStatus == .ended),
             automatic: automatic,
-            emptyMessage: isSummary ? String(localized: "Generate a summary of the complete meeting.")
+            emptyMessage: !aiSettings.isEnabled ? String(localized: "No saved insight yet.")
+                : isSummary ? String(localized: "Generate a summary of the complete meeting.")
                 : (record.meetingStatus == .draft ? String(localized: "Ready when the conversation starts.")
                    : String(localized: "No saved insight yet. Generate when you’re ready.")),
-            generate: allowsGeneration ? { coordinator.generateInsight(configuration, summary: isSummary) } : nil,
+            generate: allowsGeneration && aiSettings.isEnabled ? { coordinator.generateInsight(configuration, summary: isSummary) } : nil,
             stop: { coordinator.insights?.cancel(key) },
             retrySave: { coordinator.insights?.retrySave($0) }
         )

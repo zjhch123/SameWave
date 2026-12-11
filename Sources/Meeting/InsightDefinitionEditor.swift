@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct InsightDefinitionEditor: View {
+    private let initialTemplate: InsightTemplate?
     private let isNew: Bool
     private let isDefault: Bool
     private let onSave: (InsightTemplate) throws -> Void
@@ -8,6 +9,7 @@ struct InsightDefinitionEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var template: InsightTemplate
     @State private var error: String?
+    @State private var removal = InsightRemovalState()
 
     init(record: MeetingRecord, history: MeetingHistoryStore, definition: InsightDefinition?) {
         self.init(template: definition?.template, onSave: { value in
@@ -16,7 +18,12 @@ struct InsightDefinitionEditor: View {
             item.prompt = value.prompt
             item.scope = value.scope.rawValue
             item.automaticallyUpdates = value.automaticallyUpdates
-            if definition == nil { item.record = record; history.context.insert(item) }
+            if definition == nil {
+                let ordered = [item] + record.orderedDefinitions
+                for (index, definition) in ordered.enumerated() { definition.orderIndex = index }
+                item.record = record
+                history.context.insert(item)
+            }
             try history.save()
         }, onRemove: definition.map { item in
             { history.context.delete(item); try history.save() }
@@ -25,6 +32,7 @@ struct InsightDefinitionEditor: View {
 
     init(template: InsightTemplate?, isDefault: Bool = false,
          onSave: @escaping (InsightTemplate) throws -> Void, onRemove: (() throws -> Void)? = nil) {
+        initialTemplate = template
         isNew = template == nil
         self.isDefault = isDefault
         self.onSave = onSave
@@ -81,12 +89,9 @@ struct InsightDefinitionEditor: View {
             Divider()
             if let error { Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 16) }
             HStack {
-                if let onRemove {
+                if onRemove != nil {
                     Button("Remove Insight", role: .destructive) {
-                        do {
-                            try onRemove()
-                            dismiss()
-                        } catch { self.error = error.localizedDescription }
+                        removal.request(initialTemplate ?? template)
                     }
                 }
                 Spacer()
@@ -96,6 +101,10 @@ struct InsightDefinitionEditor: View {
                     .disabled(!template.isValid)
             }.padding(16)
         }.frame(width: 500, height: isDefault ? 490 : 440)
+        .modifier(InsightRemovalConfirmation(state: $removal, isDefault: isDefault, remove: { _ in
+            try onRemove?()
+            dismiss()
+        }, onError: { error = $0.localizedDescription }))
     }
 
     private func save() {

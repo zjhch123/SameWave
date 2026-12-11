@@ -132,7 +132,7 @@ private struct StageHeader: View {
                         .accessibilityLabel(message)
                         .padding(.trailing, 2)
                 }
-                refineButton(record)
+                if aiSettings.isEnabled { refineButton(record) }
                 iconButton("square.and.arrow.up", help: String(localized: "Export Meeting")) {
                     TranscriptExporter.exportRecord(record)
                 }
@@ -287,6 +287,7 @@ private struct StageHeader: View {
         .buttonStyle(.plain)
         .help(refinement?.errorMessage ?? refinement?.titleErrorMessage ?? label)
         .accessibilityLabel(label)
+        .accessibilityIdentifier("stage.refineButton")
         .disabled(busy)
         .padding(.trailing, 2)
     }

@@ -35,7 +35,7 @@ enum TranscriptExporter {
         var md = header
         let refinedNote = refined ? " · AI-refined" : ""
         md += "> Generated locally by SameWave · \(DateFormat.dayTime.string(from: record.startedAt)) · Sections: \(lines.count) · \(record.durationText)\(refinedNote)\n\n---\n\n"
-        appendInsights(&md, record.insightSnapshots)
+        appendInsights(&md, record: record)
         for (i, line) in lines.enumerated() {
             let target = line.displayTarget(refined: refined).trimmed
             let source = line.displaySource(refined: refined)
@@ -48,10 +48,19 @@ enum TranscriptExporter {
         return md
     }
 
-    private static func appendInsights(_ md: inout String, _ snapshots: [InsightSnapshot]) {
+    private static func appendInsights(_ md: inout String, record: MeetingRecord) {
+        let snapshots = record.insightSnapshots
         guard !snapshots.isEmpty else { return }
+        let ids = record.orderedDefinitions.map(\.id) + record.archivedInsightConfigurations.map(\.id)
+            + [InsightConfiguration.summary.id]
+        let ranks = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
         md += "## AI Insight History\n\n"
-        for snapshot in snapshots.sorted(by: { $0.requestedAt < $1.requestedAt }) {
+        for snapshot in snapshots.sorted(by: {
+            let first = ranks[$0.definitionID] ?? ids.count
+            let second = ranks[$1.definitionID] ?? ids.count
+            if first != second { return first < second }
+            return $0.requestedAt < $1.requestedAt
+        }) {
             do {
                 let value = try snapshot.decoded()
                 md += "### \(value.input.configuration.title) · \(value.input.kind.label)\n\n"

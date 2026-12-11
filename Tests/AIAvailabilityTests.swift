@@ -66,6 +66,7 @@ final class AIAvailabilityTests: XCTestCase {
             XCTFail("The injected provider must not bypass the master switch")
         } catch { XCTAssertEqual(error as? LLMError, .disabled) }
         let editor = VocabularyEditorStore(aiSettings: settings, settings: vocabulary)
+        XCTAssertFalse(editor.importer.isEnabled, "Extraction entry points follow the explicit master switch, not configuration")
         editor.importer.start(documents: [.init(fileName: "test.md", content: "SameWave")])
         XCTAssertEqual(editor.importer.state, .failed(LLMError.disabled.localizedDescription))
         editor.manualText = "SameWave"
@@ -73,6 +74,11 @@ final class AIAvailabilityTests: XCTestCase {
         XCTAssertTrue(vocabulary.phrases.contains("SameWave"))
         let count = await provider.count
         XCTAssertEqual(count, 0)
+        settings.isEnabled = true
+        settings.customModel = ""
+        settings.selectedProviderID = "custom"
+        XCTAssertTrue(editor.importer.isEnabled, "Enabled but unconfigured AI keeps configuration guidance")
+        XCTAssertFalse(settings.isAvailable)
     }
 
     func testDisableCancelsActiveAndQueuedInsightsAcrossMeetingsAndKeepsResults() async throws {

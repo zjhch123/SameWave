@@ -156,7 +156,7 @@ final class InsightEngine {
             removeRequest(pending.key)
         }
         let provider = providerFactory()
-        for definition in record.insightReadingOrder {
+        for definition in record.orderedDefinitions {
             let input = makeInput(record: record, configuration: definition.configuration, kind: .manual,
                                   sources: sources, vocabulary: vocabulary, elapsedSeconds: elapsedSeconds,
                                   contextTokenBudget: budget, now: now)
