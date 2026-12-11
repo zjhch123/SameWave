@@ -354,18 +354,27 @@ final class CaptureCoordinator {
         }
     }
 
-    func startNewMeeting() async {
-        guard await suspendCurrent() else { return }
-        guard let history else { return }
+    @discardableResult
+    func startNewMeeting(inheritingFrom source: MeetingRecord? = nil) async -> Bool {
+        guard await suspendCurrent() else { return false }
+        guard let history else {
+            statusMessage = String(localized: "Cannot start a meeting because the history database is unavailable")
+            return false
+        }
         do {
-            let draft = try history.createDraft(
-                translateToChinese: translateToChinese,
-                insightTemplates: defaultInsights.templatesForNewMeeting()
-            )
+            let draft: MeetingRecord
+            if let source {
+                draft = try history.createMeeting(inheritingFrom: source, translateToChinese: translateToChinese)
+            } else {
+                draft = try history.createDraft(translateToChinese: translateToChinese,
+                    insightTemplates: defaultInsights.templatesForNewMeeting())
+            }
             mountDraft(draft)
             selectedHistoryRecord = nil
+            return true
         } catch {
             statusMessage = String(localized: "Could not create the meeting: \(error.localizedDescription)")
+            return false
         }
     }
 

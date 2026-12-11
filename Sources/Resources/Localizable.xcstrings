@@ -446,6 +446,22 @@
         }
       }
     },
+    "AI services are off.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI services are off."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 服务已关闭。"
+          }
+        }
+      }
+    },
     "API Key": {
       "localizations": {
         "en": {
@@ -1270,6 +1286,22 @@
         }
       }
     },
+    "Copies documents, vocabulary, and insights. Untouched defaults are replaced; other setup is merged.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copies documents, vocabulary, and insights. Untouched defaults are replaced; other setup is merged."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制文档、词汇和洞察。未修改的默认洞察将被替换，其他配置将合并。"
+          }
+        }
+      }
+    },
     "Could Not Open Meeting Data": {
       "localizations": {
         "en": {
@@ -1298,6 +1330,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法为 llama-server 分配本地端口。"
+          }
+        }
+      }
+    },
+    "Could not create the meeting": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not create the meeting"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法新建会议"
           }
         }
       }
@@ -1346,6 +1394,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法下载 %1$@。%2$@"
+          }
+        }
+      }
+    },
+    "Could not finish saving setup: %@ File cleanup also failed: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not finish saving setup: %@ File cleanup also failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法完成配置保存：%@ 文件清理也失败了：%@"
           }
         }
       }
@@ -1880,6 +1944,22 @@
         }
       }
     },
+    "Documents: %lld · Terms: %lld · Insights: %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Documents: %lld · Terms: %lld · Insights: %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文档：%lld · 词汇：%lld · 洞察：%lld"
+          }
+        }
+      }
+    },
     "Done": {
       "localizations": {
         "en": {
@@ -1972,6 +2052,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "草稿保留到退出应用。"
+          }
+        }
+      }
+    },
+    "Drag to reorder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drag to reorder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖移以调整顺序"
           }
         }
       }
@@ -2852,6 +2948,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "区分远端发言人"
+          }
+        }
+      }
+    },
+    "Inherit Setup…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inherit Setup…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继承配置…"
+          }
+        }
+      }
+    },
+    "Inherited setup from %@. Documents: %lld · Terms: %lld · Insights: %lld.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inherited setup from %@. Documents: %lld · Terms: %lld · Insights: %lld."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已继承“%@”的配置。文档：%lld · 词汇：%lld · 洞察：%lld。"
           }
         }
       }
@@ -3800,6 +3928,70 @@
         }
       }
     },
+    "Move %@ down": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %@ down"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下移“%@”"
+          }
+        }
+      }
+    },
+    "Move %@ up": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move %@ up"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上移“%@”"
+          }
+        }
+      }
+    },
+    "Move Down": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Down"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下移"
+          }
+        }
+      }
+    },
+    "Move Up": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Up"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上移"
+          }
+        }
+      }
+    },
     "Mute Microphone": {
       "localizations": {
         "en": {
@@ -3844,6 +4036,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "新建会议"
+          }
+        }
+      }
+    },
+    "New Meeting with This Setup": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Meeting with This Setup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用此配置新建会议"
           }
         }
       }
@@ -4128,6 +4336,22 @@
         }
       }
     },
+    "No saved insight yet.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No saved insight yet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无已保存的洞察。"
+          }
+        }
+      }
+    },
     "No saved insight yet. Generate from the conversation so far.": {
       "localizations": {
         "en": {
@@ -4222,6 +4446,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "尚未保存 · 添加到%@"
+          }
+        }
+      }
+    },
+    "OK": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "好"
           }
         }
       }
@@ -4948,6 +5188,22 @@
         }
       }
     },
+    "Remove": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除"
+          }
+        }
+      }
+    },
     "Remove %@": {
       "localizations": {
         "en": {
@@ -4976,6 +5232,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除洞察"
+          }
+        }
+      }
+    },
+    "Remove “%@”?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove “%@”?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除“%@”？"
+          }
+        }
+      }
+    },
+    "Reorder %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reorder %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调整“%@”的顺序"
           }
         }
       }
@@ -5507,6 +5795,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "设置…"
+          }
+        }
+      }
+    },
+    "Setup can only be inherited into another draft meeting.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Setup can only be inherited into another draft meeting."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只能向另一个尚未开始的会议继承配置。"
           }
         }
       }
@@ -6389,6 +6693,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "这些洞察已从会议准备中移除，已保存的版本仍可查看。"
+          }
+        }
+      }
+    },
+    "This default will not be added to new meetings. Existing meetings are not affected.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This default will not be added to new meetings. Existing meetings are not affected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新会议将不再添加此默认洞察，现有会议不受影响。"
+          }
+        }
+      }
+    },
+    "This insight is no longer available.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This insight is no longer available."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此洞察已不可用。"
+          }
+        }
+      }
+    },
+    "This insight will be removed from this meeting and stop generating. Any saved results remain available in the meeting’s history.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This insight will be removed from this meeting and stop generating. Any saved results remain available in the meeting’s history."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此洞察将从本次会议中移除并停止生成。已保存的结果仍可在会议历史中查看。"
           }
         }
       }

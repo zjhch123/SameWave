@@ -49,6 +49,7 @@ final class InsightDefinition {
     var automaticallyUpdates: Bool
     var scope: String
     var createdAt: Date
+    var orderIndex: Int = 0
     var record: MeetingRecord?
 
     init(title: String, prompt: String, automaticallyUpdates: Bool = false,
@@ -101,8 +102,14 @@ extension MeetingRecord {
     }
 
     var orderedDefinitions: [InsightDefinition] {
-        definitions.sorted { $0.createdAt < $1.createdAt }
+        definitions.sorted {
+            if $0.orderIndex != $1.orderIndex { return $0.orderIndex < $1.orderIndex }
+            if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
+            return $0.id.uuidString < $1.id.uuidString
+        }
     }
+
+    var hasReusableSetup: Bool { !documents.isEmpty || !vocabulary.isEmpty || !definitions.isEmpty }
 }
 
 extension MeetingHistoryStore {
@@ -111,32 +118,179 @@ extension MeetingHistoryStore {
         let record = MeetingRecord(startedAt: now, endedAt: now, translateToChinese: translateToChinese,
                                    lineCount: 0, status: .draft)
         record.createdAt = now
-        context.insert(record)
-        for template in insightTemplates {
-            let definition = InsightDefinition(title: template.title, prompt: template.prompt,
-                automaticallyUpdates: template.automaticallyUpdates, scope: template.scope)
-            definition.record = record
-            context.insert(definition)
+        try updateWorkspace {
+            context.insert(record)
+            for (index, template) in insightTemplates.enumerated() {
+                let definition = InsightDefinition(title: template.title, prompt: template.prompt,
+                    automaticallyUpdates: template.automaticallyUpdates, scope: template.scope)
+                definition.orderIndex = index
+                definition.record = record
+                context.insert(definition)
+            }
+            record.defaultInsightTemplatesData = try JSONEncoder().encode(record.orderedDefinitions.map(\.template))
         }
-        try save()
         return record
     }
 
     func attach(_ documents: [VocabularySourceDocument], to record: MeetingRecord) throws {
         let existing = record.orderedDocuments.map(\.source)
         let merged = try VocabularyDocumentLoader.merging(documents, into: existing)
-        for document in merged.dropFirst(existing.count) {
-            let attachment = MeetingDocument(fileName: document.fileName, content: document.content)
-            attachment.record = record
-            context.insert(attachment)
+        var files: [URL] = []
+        do {
+            try updateWorkspace {
+                try insertDocuments(Array(merged.dropFirst(existing.count)), into: record, createdFiles: &files)
+            }
+        } catch {
+            try cleanUpCreatedFiles(files, after: error)
         }
-        try save()
     }
 
     func removeAttachment(_ document: MeetingDocument) throws {
+        let url = managedDocumentURL(for: document)
         document.record?.documents.removeAll { $0.id == document.id }
         context.delete(document)
         try save()
+        if let url { removeManagedDocumentItem(at: url) }
+    }
+
+    func managedDocumentURL(for document: MeetingDocument) -> URL? {
+        guard let owner = document.record else { return nil }
+        return documentsDirectory?.appending(path: owner.id.uuidString, directoryHint: .isDirectory)
+            .appending(path: "\(document.id.uuidString).md")
+    }
+
+    func moveDefinition(id: UUID, to index: Int, in record: MeetingRecord) throws {
+        var ordered = record.orderedDefinitions
+        guard let source = ordered.firstIndex(where: { $0.id == id }), ordered.indices.contains(index) else {
+            throw LLMError.invalidRequest(String(localized: "This insight is no longer available."))
+        }
+        ordered.insert(ordered.remove(at: source), at: index)
+        try updateWorkspace {
+            for (index, definition) in ordered.enumerated() { definition.orderIndex = index }
+        }
+    }
+
+    @discardableResult
+    func inheritConfiguration(from source: MeetingRecord, into target: MeetingRecord,
+                              persist: (ModelContext) throws -> Void = { try $0.save() }) throws -> InheritedMeetingSetup {
+        guard source.id != target.id, target.meetingStatus == .draft else {
+            throw LLMError.invalidRequest(String(localized: "Setup can only be inherited into another draft meeting."))
+        }
+        guard !source.isDeleted, source.modelContext === context,
+              target.modelContext == nil || (!target.isDeleted && target.modelContext === context) else {
+            throw LLMError.invalidRequest(String(localized: "This meeting is no longer available."))
+        }
+        let existingDocuments = target.orderedDocuments.map(\.source)
+        let merged = try VocabularyDocumentLoader.merging(source.orderedDocuments.map(\.source), into: existingDocuments)
+        let additions = Array(merged.dropFirst(existingDocuments.count))
+        let phrases = SpeechVocabularySettings.newPhrases(from: source.confirmedVocabulary, excluding: target.confirmedVocabulary)
+        let originalDefinitions = target.orderedDefinitions
+        let untouchedDefaults = try target.defaultInsightTemplatesData.map {
+            try JSONDecoder().decode([InsightTemplate].self, from: $0) == originalDefinitions.map(\.template)
+        } ?? false
+        let replaceDefinitions = target.definitions.isEmpty || untouchedDefaults
+        var copiedDefinitions: [InsightDefinition] = []
+        for definition in source.orderedDefinitions {
+            if replaceDefinitions || !(originalDefinitions + copiedDefinitions).contains(where: {
+                $0.title == definition.title && $0.prompt == definition.prompt
+            }) {
+                copiedDefinitions.append(definition)
+            }
+        }
+        var files: [URL] = []
+        do {
+            try updateWorkspace(persist: persist) {
+                if target.modelContext == nil { context.insert(target) }
+                try insertDocuments(additions, into: target, createdFiles: &files)
+                for phrase in phrases {
+                    let term = MeetingVocabularyTerm(phrase: phrase)
+                    term.record = target
+                    context.insert(term)
+                }
+                if replaceDefinitions {
+                    for definition in originalDefinitions { context.delete(definition) }
+                    target.definitions = []
+                }
+                let startIndex = replaceDefinitions ? 0 : originalDefinitions.count
+                if !replaceDefinitions && !copiedDefinitions.isEmpty {
+                    for (index, definition) in originalDefinitions.enumerated() { definition.orderIndex = index }
+                }
+                // Tied indices use newest-first dates; reverse creation with deterministic timestamps preserves source order.
+                let creationOrder = replaceDefinitions ? Array(copiedDefinitions.reversed()) : copiedDefinitions
+                let creationBase = Date()
+                for (offset, original) in creationOrder.enumerated() {
+                    let definition = InsightDefinition(title: original.title, prompt: original.prompt,
+                        automaticallyUpdates: original.automaticallyUpdates, scope: original.configuration.scope)
+                    definition.createdAt = creationBase.addingTimeInterval(Double(offset) / 1_000)
+                    definition.orderIndex = replaceDefinitions ? original.orderIndex : startIndex + offset
+                    definition.record = target
+                    context.insert(definition)
+                }
+                target.defaultInsightTemplatesData = nil
+            }
+        } catch {
+            try cleanUpCreatedFiles(files, after: error)
+        }
+        return InheritedMeetingSetup(documents: additions.count, terms: phrases.count, insights: copiedDefinitions.count)
+    }
+
+    func createMeeting(inheritingFrom source: MeetingRecord, translateToChinese: Bool? = nil,
+                       now: Date = .now) throws -> MeetingRecord {
+        let record = MeetingRecord(startedAt: now, endedAt: now,
+            translateToChinese: translateToChinese ?? source.translateToChinese, lineCount: 0, status: .draft)
+        try inheritConfiguration(from: source, into: record)
+        return record
+    }
+
+    private func insertDocuments(_ documents: [VocabularySourceDocument], into record: MeetingRecord,
+                                 createdFiles: inout [URL]) throws {
+        let importedAt = max(Date(), record.orderedDocuments.last?.importedAt ?? .distantPast)
+        for (index, document) in documents.enumerated() {
+            let attachment = MeetingDocument(fileName: document.fileName, content: document.content)
+            attachment.importedAt = importedAt.addingTimeInterval(Double(index + 1) / 1_000)
+            attachment.record = record
+            context.insert(attachment)
+            if let url = managedDocumentURL(for: attachment) {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                createdFiles.append(url)
+                // Saved UTF-8 content is canonical, even if an external or managed file is missing.
+                try Data(document.content.utf8).write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    private func cleanUpCreatedFiles(_ files: [URL], after failure: Error) throws {
+        for url in files where FileManager.default.fileExists(atPath: url.path) {
+            do { try FileManager.default.removeItem(at: url) }
+            catch {
+                throw LLMError.invalidRequest(String(localized: "Could not finish saving setup: \(failure.localizedDescription) File cleanup also failed: \(error.localizedDescription)"))
+            }
+        }
+        throw failure
+    }
+
+    private func updateWorkspace(persist: (ModelContext) throws -> Void = { try $0.save() },
+                                 _ operation: () throws -> Void) throws {
+        context.processPendingChanges()
+        let previousUndoManager = context.undoManager
+        let undoManager = UndoManager()
+        context.undoManager = undoManager
+        defer { context.undoManager = previousUndoManager }
+        undoManager.beginUndoGrouping()
+        do {
+            try operation()
+            context.processPendingChanges()
+            undoManager.endUndoGrouping()
+            try persist(context)
+        } catch {
+            if undoManager.groupingLevel > 0 {
+                context.processPendingChanges()
+                undoManager.endUndoGrouping()
+            }
+            undoManager.undo()
+            context.processPendingChanges()
+            throw error
+        }
     }
 
     /// Restore only this operation on failure, preserving unrelated model edits.
@@ -148,22 +302,16 @@ extension MeetingHistoryStore {
         let inserted = normalized.filter { phrase in !original.contains { $0.phrase == phrase } }
             .map { MeetingVocabularyTerm(phrase: $0) }
         guard !removed.isEmpty || !inserted.isEmpty else { return }
-        // Flush earlier edit bookkeeping before SwiftData groups this operation.
-        // Reinserting deleted models by hand leaves stale deletion state on retry.
-        context.processPendingChanges()
-        let previousUndoManager = context.undoManager
-        let undoManager = UndoManager()
-        context.undoManager = undoManager
-        defer { context.undoManager = previousUndoManager }
-        for term in removed { context.delete(term) }
-        for term in inserted { context.insert(term); term.record = record }
-        record.vocabulary = original.filter { normalized.contains($0.phrase) } + inserted
-        context.processPendingChanges()
-        do { try persist(context) }
-        catch {
-            undoManager.undo()
-            context.processPendingChanges()
-            throw error
+        try updateWorkspace(persist: persist) {
+            for term in removed { context.delete(term) }
+            for term in inserted { context.insert(term); term.record = record }
+            record.vocabulary = original.filter { normalized.contains($0.phrase) } + inserted
         }
     }
+}
+
+struct InheritedMeetingSetup {
+    let documents: Int
+    let terms: Int
+    let insights: Int
 }

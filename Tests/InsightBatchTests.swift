@@ -3,9 +3,31 @@ import XCTest
 
 @MainActor
 final class InsightBatchTests: XCTestCase {
+    func testReorderingControlsBatchDispatchAndExportWithoutChangingSnapshots() async throws {
+        let (history, record, engine, provider) = try environment()
+        let original = record.orderedDefinitions
+        let last = try XCTUnwrap(original.last)
+        try history.moveDefinition(id: last.id, to: 0, in: record)
+        let ordered = record.orderedDefinitions.map(\.configuration)
+        for configuration in ordered.reversed() {
+            try history.appendInsight(Phase2Fixture.snapshot(record: record, configuration: configuration, kind: .manual))
+        }
+        engine.generateAll(record: record, sources: Phase2Fixture.source(), vocabulary: [], elapsedSeconds: 20)
+        try await Phase2Fixture.waitUntil { await provider.count == ordered.count }
+        let sent = try await requests(provider)
+        XCTAssertEqual(sent.map(\.configuration.id), ordered.map(\.id))
+        let export = TranscriptExporter.markdown(record: record)
+        let positions = try ordered.map { configuration in
+            try XCTUnwrap(export.range(of: "### \(configuration.title)")).lowerBound
+        }
+        XCTAssertEqual(positions, positions.sorted())
+        XCTAssertEqual(record.insightSnapshots.count, ordered.count)
+        engine.cancelAll()
+    }
+
     func testBatchKeepsSixRequestsActiveWithFrozenInputsAndOutOfOrderResults() async throws {
         let (history, record, engine, provider) = try environment(definitionCount: 9)
-        let configurations = record.insightReadingOrder.map(\.configuration)
+        let configurations = record.orderedDefinitions.map(\.configuration)
         for configuration in configurations {
             try history.appendInsight(Phase2Fixture.snapshot(record: record, configuration: configuration, kind: .manual))
         }
@@ -20,7 +42,7 @@ final class InsightBatchTests: XCTestCase {
         XCTAssertEqual(engine.states.values.filter { $0 == .queued }.count, 3)
         let initialRequests = try await requests(provider)
         XCTAssertEqual(Set(initialRequests.map { $0.configuration.id }), Set(configurations.prefix(6).map(\.id)))
-        record.insightReadingOrder.last?.prompt = "Edited after the batch started"
+        record.orderedDefinitions.last?.prompt = "Edited after the batch started"
         try history.save()
         var section = Section(id: 1, speaker: .remote)
         section.committedSource = [String(repeating: "Later content ", count: 20)]
@@ -75,7 +97,7 @@ final class InsightBatchTests: XCTestCase {
 
     func testFailuresContinueAndUnsavedResultsPreventAnotherBatchUntilSaved() async throws {
         let (history, record, _, provider) = try environment()
-        let configurations = record.insightReadingOrder.map(\.configuration)
+        let configurations = record.orderedDefinitions.map(\.configuration)
         var failSave = true
         let engine = InsightEngine(settings: AISettings(defaults: Phase2Fixture.defaults(self)), history: history,
                                    providerFactory: { provider }, saveSnapshot: { value in
@@ -124,7 +146,7 @@ final class InsightBatchTests: XCTestCase {
 
     func testNewManualRequestSupersedesParallelBatch() async throws {
         let (_, record, engine, provider) = try environment(definitionCount: 8)
-        let definitions = record.insightReadingOrder
+        let definitions = record.orderedDefinitions
         engine.generateAll(record: record, sources: Phase2Fixture.source(), vocabulary: [], elapsedSeconds: 20)
         try await Phase2Fixture.waitUntil { await provider.count == 6 }
         engine.generate(record: record, configuration: definitions[7].configuration, kind: .manual,
@@ -139,7 +161,7 @@ final class InsightBatchTests: XCTestCase {
 
     func testDeletedQueuedDefinitionsAreSkippedWithoutDelayingOtherRequests() async throws {
         let (history, record, engine, provider) = try environment(definitionCount: 8)
-        let definitions = record.insightReadingOrder
+        let definitions = record.orderedDefinitions
         engine.generateAll(record: record, sources: Phase2Fixture.source(), vocabulary: [], elapsedSeconds: 40)
         try await Phase2Fixture.waitUntil { await provider.count == 6 }
         history.context.delete(definitions[6])
@@ -187,7 +209,7 @@ final class InsightBatchTests: XCTestCase {
 
     func testFailuresAndIndividualStopsRefillSlotsWithoutRestartingCancelledItems() async throws {
         let (_, record, engine, provider) = try environment(definitionCount: 9)
-        let definitions = record.insightReadingOrder
+        let definitions = record.orderedDefinitions
         engine.generateAll(record: record, sources: Phase2Fixture.source(), vocabulary: [], elapsedSeconds: 20)
         try await Phase2Fixture.waitUntil { await provider.count == 6 }
         let initialRequests = try await requests(provider)

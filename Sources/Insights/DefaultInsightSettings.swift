@@ -44,6 +44,15 @@ final class DefaultInsightSettings {
         try persist(templatesForNewMeeting().filter { $0.id != id })
     }
 
+    func move(id: UUID, to index: Int) throws {
+        var updated = try templatesForNewMeeting()
+        guard let source = updated.firstIndex(where: { $0.id == id }), updated.indices.contains(index) else {
+            throw SettingsError.invalidTemplates
+        }
+        updated.insert(updated.remove(at: source), at: index)
+        try persist(updated)
+    }
+
     /// Explicit recovery only; unreadable saved content is never overwritten on load.
     func reset() throws {
         try persist(InsightTemplate.initialDefaults)

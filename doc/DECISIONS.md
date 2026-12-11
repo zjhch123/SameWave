@@ -16,6 +16,40 @@ Naming maintenance: historical project identifiers and file paths use current Sa
 
 ---
 
+<a id="dec-20261211-002"></a>
+## DEC-20261211-002: Separate explicit AI shutdown from incomplete configuration in workspace presentation
+
+- **Date:** 2026-12-11
+- **Status:** Accepted
+- **Scope:** Offline workspace actions, saved-result access, and permanent Settings navigation
+- **Context:** Availability previously conflated a disabled master switch with incomplete credentials. Disabled users still saw refinement, generation, extraction, and enable-AI shortcuts, while collapsing the inspector removed the window's only Settings button.
+- **Decision:** Use explicit enablement to decide whether workspace AI actions exist, and effective availability to decide whether enabled AI can generate. Hide generation, refinement, extraction, AI gear, and enable/configure launchers when the master switch is off. Retain saved versions, summaries, Original/Refined display, local editing, and local Retry Save. Put a permanent Settings footer in the sidebar, independent of meeting selection or inspector state. General retains the master toggle; AI Services preserves credentials read-only while off.
+- **Rejected alternatives:** Disabled buttons that redirect to Settings; hiding saved results with their actions; making the inspector or AI service the owner of general Settings navigation.
+- **Rationale/tradeoffs:** Explicit shutdown produces a calm local-only workspace without preventing offline reading or re-enablement. Enabled but unconfigured AI remains discoverable through its existing configuration guidance.
+- **Impact:** No preference or provider contract changes; cancellation and request-boundary checks remain in force. Definition/template editing and setup inheritance are local operations, not AI requests.
+- **Validation:** Availability/cancellation tests and bilingual Light/Dark native renders cover saved content, off-state actions, collapsed/empty-sidebar Settings, and vocabulary editing. Native action identifiers support the unlocked-session AX gate; a locked session is reported rather than treated as passing signed-app accessibility.
+- **Files:** `Sources/App/MeetingStage.swift`, `Sources/App/InsightInspector.swift`, `Sources/App/MeetingSidebar.swift`, `Sources/Insights/InsightResultCard.swift`, `Sources/Capture/VocabularyEditorView.swift`, `Tests/AIAvailabilityTests.swift`, `Tests/MainViewRenderingTests.swift`.
+
+---
+
+<a id="dec-20261211-001"></a>
+## DEC-20261211-001: Reuse independently owned setup and one persisted insight order
+
+- **Date:** 2026-12-11
+- **Status:** Accepted
+- **Scope:** Setup inheritance, document ownership, definition ordering, and removal confirmation
+- **Replaces:** Reverse-creation-only reading order in [DEC-20260905-013](#dec-20260905-013); its result schema and immutable history remain adopted.
+- **Context:** Repeating document/vocabulary/prompt preparation is unnecessary, but sharing attachment paths or model identities would couple meeting deletion. Independent preparation and inspector ordering also prevented a durable user-selected sequence.
+- **Decision:** Copy only reusable documents, confirmed vocabulary, and insight definitions into independent meeting identities. Saved UTF-8 document content remains canonical; imports/inheritance materialize independent UUID-named files under the configured store's `MeetingDocuments/<meetingID>/` directory. Missing managed files do not discard saved content. Validate limits before mutation, scope undo to the operation, and clean up newly created files on failure. In an existing draft, replace only empty/unchanged initial defaults; otherwise merge exact document filename/content pairs, case-insensitive vocabulary, and title/prompt definition pairs. A persisted snapshot of the draft's original defaults distinguishes user edits from later global-default changes. Never copy transcripts, titles, refinement, glossary, or generated results.
+- **Ordering:** Persist `InsightDefinition.orderIndex` with `Int = 0`. Canonical order is ascending index, descending creation date, then UUID. Existing zero-index meetings retain prior inspector reading order. Defaults retain array order, new custom definitions appear first, and explicit reordering normalizes indices. Inherited replacements retain source indices/order; customized merges append nonduplicates. Preparation, inspector, automatic ties, batches, and export consume the same canonical sequence. Native drag targets and accessible move controls coexist. Every insight removal requires a named native confirmation; meeting snapshots survive, and removing defaults affects only future meetings.
+- **Rejected alternatives:** Shared files/relationships; copying an entire meeting; unconditional replacement of customized drafts; comparing against today's global defaults; separate presentation/scheduling/export orders; deleting saved snapshots with definitions; compatibility stores or custom migration branches.
+- **Rationale/tradeoffs:** Canonical saved content safely regenerates independent files without depending on external paths. The optional initial-default snapshot adds one local configuration field but makes merge behavior predictable across Settings changes. Lightweight additive migration avoids a parallel persistence path. Export groups versions by current definition order while retaining per-definition request chronology.
+- **Impact:** Ordinary New Meeting remains immediate. A row context action creates an inherited draft; draft preparation exposes recent reusable setups and a count notice. All setup operations work with AI disabled. Committed removals log any subsequent filesystem-cleanup failure separately from the successful model deletion.
+- **Validation:** Temporary on-disk tests cover the actual pre-ordering six-entity schema, migration/reopen, independent files surviving source deletion, missing files, deduplication, default replacement/customized merges, no generated-content leakage, file/save failure rollback, editor observation, and selection. Native alert tests exercise both scopes, Return/Escape behavior, and confirmed removal; batch/export/default tests cover persisted order.
+- **Files:** `Sources/History/MeetingWorkspace.swift`, `Sources/History/MeetingHistory.swift`, `Sources/History/TranscriptExporter.swift`, `Sources/Meeting/CaptureCoordinator.swift`, preparation/sidebar/editor views, `Sources/Insights/InsightDefinitionRow.swift`, default settings and engine/presentation consumers, corresponding workspace/migration/default/batch/rendering/presentation tests.
+
+---
+
 <a id="dec-20261210-002"></a>
 ## DEC-20261210-002: Transactional live audio-source switching within the warm pipeline
 
@@ -649,7 +683,7 @@ Naming maintenance: historical project identifiers and file paths use current Sa
 ## DEC-20260905-013: Prioritize custom insights and show multipart summaries inline
 
 - **Date:** 2026-09-05
-- **Status:** Superseded by [DEC-20260905-014](#dec-20260905-014) for the enclosing conclusion card; result contract, custom priority, immutable history, and explicit generation retained.
+- **Status:** Superseded by [DEC-20260905-014](#dec-20260905-014) for the enclosing conclusion card and [DEC-20261211-001](#dec-20261211-001) for reverse-creation-only order; result contract, immutable history, and explicit generation retained.
 - **Scope:** Insight result contract, reading order, live overview and full-summary presentation
 - **Replaces:** [DEC-20260905-012](#dec-20260905-012) for reading order, initial expansion, and the summary sheet. Its preparation, evidence disclosure, independent history, decorative colors, and existing-shell boundaries remain adopted.
 - **Context:** The user wants custom insights above the default overview and both live and post-meeting summaries visible as multiple parts without opening or expanding them. A flat summary in a separate sheet hides useful meeting context.

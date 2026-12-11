@@ -128,33 +128,38 @@ struct VocabularyEditorView: View {
             }
             if editor.isLoadingFiles { Text("Reading local files…").foregroundStyle(.secondary) }
             if let error = editor.fileError { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-            HStack(spacing: 8) {
-                if importer.isRunning {
-                    ProgressView().controlSize(.small)
-                    Text(importer.state == .preparing ? String(localized: "Preparing documents…") : String(localized: "Extracting vocabulary…"))
-                    Spacer()
-                    if !importer.requests.isEmpty {
-                        Text("\(importer.completedCount)/\(importer.requests.count) parts")
-                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            if importer.isEnabled {
+                HStack(spacing: 8) {
+                    if importer.isRunning {
+                        ProgressView().controlSize(.small)
+                        Text(importer.state == .preparing ? String(localized: "Preparing documents…") : String(localized: "Extracting vocabulary…"))
+                        Spacer()
+                        if !importer.requests.isEmpty {
+                            Text("\(importer.completedCount)/\(importer.requests.count) parts")
+                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Button("Stop") { importer.stop() }
+                    } else if importer.canRetry {
+                        Text("\(importer.incompleteCount) parts remaining").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Retry Incomplete") { importer.retryIncomplete() }
+                    } else {
+                        Button("Extract Vocabulary") {
+                            editor.showsBottomActions = false
+                            importer.start(documents: documents)
+                        }
+                        .disabled(documents.isEmpty || !importer.isAvailable || !importer.candidates.isEmpty || editor.isLoadingFiles)
+                        .help(importer.candidates.isEmpty ? String(localized: "Extract terms from selected Markdown") : String(localized: "Save or discard suggestions before extracting again"))
+                        .accessibilityIdentifier("vocabulary.extract")
+                        if !importer.isAvailable {
+                            Button(importer.settingsActionTitle) { settingsNavigation.openAISettings() }
+                                .buttonStyle(.borderless)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Button("Stop") { importer.stop() }
-                } else if importer.canRetry {
-                    Text("\(importer.incompleteCount) parts remaining").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Retry Incomplete") { importer.retryIncomplete() }
-                } else {
-                    Button("Extract Vocabulary") {
-                        editor.showsBottomActions = false
-                        importer.start(documents: documents)
-                    }
-                    .disabled(documents.isEmpty || !importer.isAvailable || !importer.candidates.isEmpty || editor.isLoadingFiles)
-                    .help(importer.candidates.isEmpty ? String(localized: "Extract terms from selected Markdown") : String(localized: "Save or discard suggestions before extracting again"))
-                    if !importer.isAvailable {
-                        Button(importer.settingsActionTitle) { settingsNavigation.openAISettings() }
-                            .buttonStyle(.borderless)
-                    }
-                    Spacer(minLength: 0)
                 }
+            } else {
+                Text("AI services are off.").font(.caption).foregroundStyle(.secondary)
             }
             if importer.state == .reviewing && importer.discoveredCount == 0 {
                 Text("No new terms found.").foregroundStyle(.secondary)
@@ -254,6 +259,7 @@ private struct VocabularySavedTermsView: View {
                         .disabled(editor.manualPhrases.isEmpty || editor.hasInvalidManualInput)
                 } else {
                     Button("Add Terms…") { editor.isAddingTerms = true; focus = .manual }
+                        .accessibilityIdentifier("vocabulary.addTerms")
                 }
             }
             if let message = editor.vocabularyError {

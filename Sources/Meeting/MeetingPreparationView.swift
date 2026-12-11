@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 
 struct MeetingPreparationView: View {
     let record: MeetingRecord
@@ -11,6 +12,9 @@ struct MeetingPreparationView: View {
     @State private var editingDefinition: InsightDefinition?
     @State private var addingDefinition = false
     @State private var showingArchive = false
+    @State private var removal = InsightRemovalState()
+    @State private var setupSources: [MeetingRecord] = []
+    @State private var inheritanceNotice: String?
 
     init(record: MeetingRecord, history: MeetingHistoryStore,
          editor: VocabularyEditorStore, onDone: (() -> Void)? = nil) {
@@ -22,6 +26,9 @@ struct MeetingPreparationView: View {
     }
 
     private var importer: VocabularyImportController { editor.importer }
+    private var availableSetupSources: [MeetingRecord] {
+        setupSources.filter { !$0.isDeleted && $0.modelContext === history.context && $0.id != record.id && $0.hasReusableSetup }
+    }
     @State private var contextFocusRequest = 0
     @State private var returningToContext = false
 
@@ -40,6 +47,25 @@ struct MeetingPreparationView: View {
                 Text("Optional. Start whenever you’re ready.")
                     .font(.system(size: 13))
                     .foregroundStyle(SameWaveColors.secondaryText)
+                if record.meetingStatus == .draft {
+                    Menu {
+                        ForEach(availableSetupSources) { source in
+                            let summary = String(localized: "Documents: \(source.documents.count) · Terms: \(source.vocabulary.count) · Insights: \(source.definitions.count)")
+                            Button {
+                                inheritSetup(from: source)
+                            } label: {
+                                Text(verbatim: "\(source.displayTitle) · \(summary)")
+                            }
+                        }
+                    } label: {
+                        Label("Inherit Setup…", systemImage: "doc.on.doc")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .help("Copies documents, vocabulary, and insights. Untouched defaults are replaced; other setup is merged.")
+                    .fixedSize()
+                    .disabled(availableSetupSources.isEmpty)
+                    .accessibilityIdentifier("preparation.inheritSetup")
+                }
             }
             .padding(.horizontal, 24).padding(.top, 24).padding(.bottom, 18)
             .frame(maxWidth: 640)
@@ -47,6 +73,10 @@ struct MeetingPreparationView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         if let error { Text(error).font(.caption).foregroundStyle(SameWaveColors.danger).textSelection(.enabled) }
+                        if let inheritanceNotice {
+                            Text(inheritanceNotice).font(.caption).foregroundStyle(SameWaveColors.secondaryText)
+                                .accessibilityIdentifier("preparation.inheritanceNotice")
+                        }
                         preparationCard {
                             HStack(spacing: 8) {
                                 cardHeaderIcon("textformat", color: SameWaveColors.accent)
@@ -98,7 +128,7 @@ struct MeetingPreparationView: View {
                             } else if importer.canRetry {
                                 Text("Extraction incomplete · Open Manage to retry")
                                     .font(.caption).foregroundStyle(SameWaveColors.secondaryText)
-                            } else if case .failed = importer.state {
+                            } else if importer.isEnabled, case .failed = importer.state {
                                 Text("Extraction failed · Open Manage to try again")
                                     .font(.caption).foregroundStyle(SameWaveColors.danger)
                             }
@@ -142,20 +172,16 @@ struct MeetingPreparationView: View {
                                 Button { addingDefinition = true } label: { Label("Add…", systemImage: "plus") }
                                     .controlSize(.small)
                             }
-                            ForEach(record.orderedDefinitions) { definition in
+                            ForEach(Array(record.orderedDefinitions.enumerated()), id: \.element.id) { index, definition in
                                 Divider().overlay(SameWaveColors.borderSubtle)
-                                LabeledContent {
-                                    HStack {
-                                        Spacer(minLength: 8)
-                                        Button("Edit") { editingDefinition = definition }.controlSize(.small)
-                                            .fixedSize()
-                                    }
-                                } label: {
-                                    Text(definition.title)
-                                        .foregroundStyle(SameWaveColors.primaryText)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    Text(definition.automaticallyUpdates ? String(localized: "Automatic") : String(localized: "Manual"))
-                                        .foregroundStyle(SameWaveColors.secondaryText)
+                                InsightDefinitionRow(template: definition.template,
+                                    canMoveUp: index > 0, canMoveDown: index < record.definitions.count - 1,
+                                    moveUp: { moveDefinition(definition.id, to: index - 1) },
+                                    moveDown: { moveDefinition(definition.id, to: index + 1) },
+                                    edit: { editingDefinition = definition },
+                                    remove: { removal.request(definition.template) },
+                                    moveToEnd: { dropDefinition($0, before: nil) }) { id in
+                                        dropDefinition(id, before: definition.id)
                                 }
                             }
                             if record.definitions.isEmpty {
@@ -196,6 +222,42 @@ struct MeetingPreparationView: View {
         }
         .background(SameWaveColors.canvas)
         .foregroundStyle(SameWaveColors.primaryText)
+        .onAppear {
+            do {
+                var descriptor = FetchDescriptor<MeetingRecord>(
+                    sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
+                descriptor.fetchLimit = 24
+                setupSources = try history.context.fetch(descriptor).filter { $0.id != record.id && $0.hasReusableSetup }
+            } catch { self.error = error.localizedDescription }
+        }
+        .modifier(InsightRemovalConfirmation(state: $removal, remove: { template in
+            guard let definition = record.definitions.first(where: { $0.id == template.id }) else {
+                throw LLMError.invalidRequest(String(localized: "This insight is no longer available."))
+            }
+            history.context.delete(definition)
+            try history.save()
+        }, onError: { error = $0.localizedDescription }))
+    }
+
+    private func inheritSetup(from source: MeetingRecord) {
+        do {
+            let result = try history.inheritConfiguration(from: source, into: record)
+            inheritanceNotice = String(localized: "Inherited setup from \(source.displayTitle). Documents: \(result.documents) · Terms: \(result.terms) · Insights: \(result.insights).")
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func moveDefinition(_ id: UUID, to index: Int) {
+        do { try history.moveDefinition(id: id, to: index, in: record); error = nil }
+        catch { self.error = error.localizedDescription }
+    }
+
+    private func dropDefinition(_ id: UUID, before destination: UUID?) -> Bool {
+        let definitions = record.orderedDefinitions
+        guard let source = definitions.firstIndex(where: { $0.id == id }), id != destination else { return false }
+        let target = destination.flatMap { value in definitions.firstIndex { $0.id == value } } ?? definitions.count
+        moveDefinition(id, to: target > source ? target - 1 : target)
+        return true
     }
 
     private func cardHeaderIcon(_ systemName: String, color: Color) -> some View {

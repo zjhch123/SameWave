@@ -45,9 +45,13 @@ On first use, grant **Microphone** and **Screen & System Audio Recording** permi
 4. Change Audio Source anytime from the dock, floating controls, or Settings > General without ending the meeting. Selecting Microphone/Both from System Audio unmutes the microphone; switching between Microphone and Both preserves mute. System Audio hides the mute button.
 5. Toggle the floating subtitle window (`⌘⇧F`) anytime, pause/resume as needed, and click **End** to review or export your transcript.
 
-For optional cloud/self-hosted AI features, turn on **Settings → General → Enable AI Services**, then configure your provider, API key, and model context window in **Settings → AI Services**. Preferences save automatically as you edit. Turning AI off stops AI tasks and keeps your configuration. See the [AI guide](doc/04-ai-insights-and-refinement.md) for provider requirements and insight controls.
+The sidebar's permanent **Settings** button remains available with no meeting selected, with the AI Insights panel hidden, and with AI turned off.
 
-To reuse insights across meetings, open **Settings → Insights**, click **Add Insight**, enter a title and instructions, choose the focus and automatic-generation preference, then **Save**. Each new meeting receives independent copies.
+For optional cloud/self-hosted AI features, turn on **Settings → General → Enable AI Services**, then configure your provider, API key, and model context window in **Settings → AI Services**. Preferences save automatically as you edit. Turning AI off stops AI tasks and hides workspace AI actions, including refinement, generation, refresh, extraction, and AI configuration shortcuts. Saved insights, summaries, and Original/Refined transcripts remain readable; manual vocabulary and preparation still work. General retains the master toggle, and AI Services retains the saved configuration read-only. Enabled but unconfigured AI still offers configuration guidance. See the [AI guide](doc/04-ai-insights-and-refinement.md).
+
+To reuse a whole setup, right-click a meeting and choose **New Meeting with This Setup**, or use **Inherit Setup…** in draft preparation. Documents are independent local copies, vocabulary is merged without case-insensitive duplicates, and ordered insight definitions are copied without transcripts or AI results. In an existing draft, untouched defaults are replaced; customized insights are retained and nonduplicate definitions are appended. Deleting the original meeting cannot affect the new setup. The ordinary **New Meeting** button still creates a fresh draft immediately.
+
+To reuse default insights, open **Settings → Insights**, click **Add Insight**, edit its instructions, focus, and automatic-generation preference, then **Save**. Drag the handles or use Move Up/Move Down in Settings or Meeting Preparation to persist their order. New meetings receive independent ordered copies. Remove always asks for confirmation: removing a default affects future meetings only, while removing a meeting insight retains its saved results in history.
 
 ## Privacy
 

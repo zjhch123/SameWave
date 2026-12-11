@@ -4,6 +4,31 @@ import XCTest
 
 @MainActor
 final class DefaultInsightSettingsTests: XCTestCase {
+    func testReorderAndConfirmedRemovalPersistWithoutChangingExistingMeetings() throws {
+        let defaults = Phase2Fixture.defaults(self)
+        let settings = DefaultInsightSettings(defaults: defaults)
+        let added = InsightTemplate(title: "Risks", prompt: "Review risks")
+        try settings.save(added)
+        try settings.move(id: added.id, to: 0)
+        let reopened = DefaultInsightSettings(defaults: defaults)
+        XCTAssertEqual(reopened.templates.map(\.id), settings.templates.map(\.id))
+        let history = try Phase2Fixture.history()
+        let record = try history.createDraft(translateToChinese: false,
+            insightTemplates: reopened.templatesForNewMeeting())
+        XCTAssertEqual(record.orderedDefinitions.map(\.title), reopened.templates.map(\.title))
+        XCTAssertEqual(record.orderedDefinitions.map(\.orderIndex), [0, 1])
+        var removal = InsightRemovalState()
+        removal.request(added)
+        XCTAssertEqual(reopened.templates.count, 2)
+        removal.cancel()
+        XCTAssertEqual(DefaultInsightSettings(defaults: defaults).templates.count, 2)
+        removal.request(added)
+        try removal.confirm { try reopened.remove(id: $0.id) }
+        XCTAssertNil(removal.pending)
+        XCTAssertEqual(DefaultInsightSettings(defaults: defaults).templates.count, 1)
+        XCTAssertEqual(record.definitions.count, 2)
+    }
+
     func testInitialOverviewAndSavedEmptyListRemainDistinct() throws {
         let defaults = Phase2Fixture.defaults(self)
         let settings = DefaultInsightSettings(defaults: defaults)

@@ -5,6 +5,7 @@ struct DefaultInsightsSettingsView: View {
     @State private var editing: InsightTemplate?
     @State private var adding = false
     @State private var error: String?
+    @State private var removal = InsightRemovalState()
 
     var body: some View {
         Form {
@@ -24,31 +25,16 @@ struct DefaultInsightsSettingsView: View {
                         Text("You can still add insights in any meeting.")
                     }
                 } else {
-                    ForEach(settings.templates) { template in
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(template.title).lineLimit(2).help(template.title)
-                                Text("\(template.scope.label) · \(template.automaticallyUpdates ? String(localized: "Automatic") : String(localized: "Manual"))")
-                                    .font(.subheadline).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                            HStack(spacing: 12) {
-                                Button("Edit") { editing = template }
-                                    .accessibilityLabel("Edit \(template.title)")
-                                Button(role: .destructive) {
-                                    perform { try settings.remove(id: template.id) }
-                                } label: {
-                                    Label("Remove Insight", systemImage: "trash")
-                                }
-                                .labelStyle(.iconOnly)
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("Remove \(template.title)")
-                                .help("Remove Insight")
-                            }
-                            .fixedSize()
-                            .controlSize(.small)
+                    ForEach(Array(settings.templates.enumerated()), id: \.element.id) { index, template in
+                        InsightDefinitionRow(template: template,
+                            canMoveUp: index > 0, canMoveDown: index < settings.templates.count - 1,
+                            moveUp: { perform { try settings.move(id: template.id, to: index - 1) } },
+                            moveDown: { perform { try settings.move(id: template.id, to: index + 1) } },
+                            edit: { editing = template },
+                            remove: { removal.request(template) },
+                            moveToEnd: { dropTemplate($0, before: nil) }) { id in
+                                dropTemplate(id, before: template.id)
                         }
-                        .accessibilityElement(children: .contain)
                     }
                 }
                 if let error { Text(error).foregroundStyle(.red) }
@@ -73,6 +59,15 @@ struct DefaultInsightsSettingsView: View {
         .sheet(isPresented: $adding) {
             InsightDefinitionEditor(template: nil, isDefault: true, onSave: { try settings.save($0) })
         }
+        .modifier(InsightRemovalConfirmation(state: $removal, isDefault: true,
+            remove: { try settings.remove(id: $0.id) }, onError: { error = $0.localizedDescription }))
+    }
+
+    private func dropTemplate(_ id: UUID, before destination: UUID?) -> Bool {
+        guard let source = settings.templates.firstIndex(where: { $0.id == id }), id != destination else { return false }
+        let target = destination.flatMap { value in settings.templates.firstIndex { $0.id == value } } ?? settings.templates.count
+        perform { try settings.move(id: id, to: target > source ? target - 1 : target) }
+        return true
     }
 
     private func perform(_ operation: () throws -> Void) {

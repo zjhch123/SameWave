@@ -24,27 +24,27 @@ struct TrafficLightConfigurator: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(headerHeight: headerHeight) }
 
-    final class Coordinator: NSObject {
+    @MainActor final class Coordinator: NSObject {
         private let headerHeight: CGFloat
         private weak var window: NSWindow?
-        private var observers: [NSObjectProtocol] = []
 
         init(headerHeight: CGFloat) { self.headerHeight = headerHeight }
 
         func attach(to window: NSWindow?) {
             guard let window, window !== self.window else { reposition(); return }
+            NotificationCenter.default.removeObserver(self)
             self.window = window
             // Re-center whenever the window resizes or becomes key (macOS re-lays
             // the standard buttons on those events).
             let nc = NotificationCenter.default
             for name in [NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification,
                          NSWindow.didBecomeMainNotification] {
-                observers.append(nc.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                    self?.reposition()
-                })
+                nc.addObserver(self, selector: #selector(windowDidChange(_:)), name: name, object: window)
             }
             reposition()
         }
+
+        @objc private func windowDidChange(_ notification: Notification) { reposition() }
 
         private func reposition() {
             guard let window else { return }
@@ -63,6 +63,6 @@ struct TrafficLightConfigurator: NSViewRepresentable {
             }
         }
 
-        deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+        deinit { NotificationCenter.default.removeObserver(self) }
     }
 }

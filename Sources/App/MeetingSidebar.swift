@@ -7,6 +7,8 @@ struct MeetingSidebar: View {
     @Query(sort: \MeetingRecord.createdAt, order: .reverse) private var records: [MeetingRecord]
     @State private var meetingToDelete: MeetingRecord?
     @State private var hoveredRecordID: UUID?
+    @State private var creationError: String?
+    @Environment(SettingsNavigation.self) private var settingsNavigation
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -40,6 +42,17 @@ struct MeetingSidebar: View {
                 }
             }
             newMeetingButton
+            Rectangle().fill(SameWaveColors.borderSubtle).frame(height: 1)
+            Button { settingsNavigation.openSettings() } label: {
+                Label("Settings", systemImage: "gearshape")
+                    .font(.system(size: 12.5))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(SameWaveColors.secondaryText)
+            .accessibilityIdentifier("sidebar.settingsButton")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SameWaveColors.sidebarSurface)
@@ -56,6 +69,14 @@ struct MeetingSidebar: View {
             }
         } message: { record in
             Text("\u{201c}\(record.displayTitle)\u{201d} and its transcript, documents, vocabulary, and insights will be permanently deleted. This cannot be undone.")
+        }
+        .alert("Could not create the meeting", isPresented: Binding(
+            get: { creationError != nil },
+            set: { if !$0 { creationError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(creationError ?? "")
         }
     }
 
@@ -83,9 +104,7 @@ struct MeetingSidebar: View {
         return VStack(spacing: 0) {
             Rectangle().fill(SameWaveColors.borderSubtle).frame(height: 1)
             Button {
-                Task {
-                    await coordinator.startNewMeeting()
-                }
+                createMeeting()
             } label: {
                 Label("New Meeting", systemImage: "plus.circle.fill")
                     .font(.system(size: 13, weight: .semibold))
@@ -162,11 +181,22 @@ struct MeetingSidebar: View {
             hoveredRecordID = hovering ? record.id : (hoveredRecordID == record.id ? nil : hoveredRecordID)
         }
         .contextMenu {
+            Button("New Meeting with This Setup", systemImage: "doc.on.doc") {
+                createMeeting(inheritingFrom: record)
+            }
+            .disabled(coordinator.isTransitioning || coordinator.sessionState == .recording)
             if !isCurrent || !coordinator.isRunning {
                 Button("Delete", systemImage: "trash", role: .destructive) {
                     meetingToDelete = record
                 }
             }
+        }
+    }
+
+    private func createMeeting(inheritingFrom source: MeetingRecord? = nil) {
+        Task {
+            let created = await coordinator.startNewMeeting(inheritingFrom: source)
+            if !created { creationError = coordinator.statusMessage }
         }
     }
 
