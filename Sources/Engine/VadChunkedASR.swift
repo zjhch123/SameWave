@@ -38,8 +38,12 @@ protocol VADEngine: Sendable {
 
 /// Configuration for AGC + Silero VAD + Smart Turn v3.2 + 20s soft-split + two-pass ASR.
 struct VadChunkedConfig: Equatable, Sendable {
+    static let defaultDecodeIntervalSeconds: Double = 0.75
+    static let powerSavingDecodeIntervalSeconds: Double = 1.5
+    static let defaultAdaptiveDivisor: Int = 6
+    static let powerSavingAdaptiveDivisor: Int = 5
     static let defaultMinSilenceSeconds: Double = 0.65
-    var decodeIntervalSeconds: Double = 0.5
+    var decodeIntervalSeconds: Double = defaultDecodeIntervalSeconds
     var maxSegmentSeconds: Double = 20.0
     var minSpeechSeconds: Double = 0.25
     var minSilenceSeconds: Double = defaultMinSilenceSeconds
@@ -50,8 +54,11 @@ struct VadChunkedConfig: Equatable, Sendable {
     var tailKeepSeconds: Double = 0.15
     /// First words stay tentative until the segment reaches this audio length.
     var minCommitSeconds: Double = 1.0
-    /// In Power Saving mode, re-decode long segments less frequently (`max(decodeInterval, length / 8)`).
-    var adaptiveInterval: Bool = false
+    /// Scale preview decode interval with buffered segment length (`max(decodeInterval, length / adaptiveIntervalDivisor)`)
+    /// so short speech stays snappy while long utterances avoid O(n²) Metal GPU work.
+    var adaptiveInterval: Bool = true
+    /// Divisor applied to buffered segment length when `adaptiveInterval` is true (6 normal, 5 Power Saving).
+    var adaptiveIntervalDivisor: Int = defaultAdaptiveDivisor
     /// Enable frame-causal speech AGC for VAD, Smart Turn, and ASR (diarization always receives pre-AGC raw audio).
     var agcEnabled: Bool = true
     /// Enable prosodic end-of-turn detection (Smart Turn v3.2). Falls back to `minSilenceSeconds` when false or detector is nil.
@@ -187,6 +194,12 @@ actor VadChunkedASR {
         self.clockOriginOffsetSeconds = clockOriginOffsetSeconds
         self.currentStreamSeconds = clockOriginOffsetSeconds
         self.segmentStartSeconds = clockOriginOffsetSeconds
+    }
+
+    /// Active open speech segment bounds, if currently inside speech (used for decoupled speaker peeks).
+    var activeSpeechSpan: (segmentID: Int, startSeconds: Double, endSeconds: Double)? {
+        guard inSpeech, let segID = currentSegmentID else { return nil }
+        return (segID, segmentStartSeconds, currentStreamSeconds)
     }
 
     /// Accept mono 16 kHz Float32 raw audio samples and return any partial/final ASR updates.
@@ -497,9 +510,10 @@ actor VadChunkedASR {
             return updates
         }
 
-        // 3. Periodic Pass-1 streaming preview decode with real-time backpressure guard.
+        // 3. Periodic Pass-1 streaming preview decode with adaptive cadence and real-time backpressure guard.
+        let divisor = max(1, config.adaptiveIntervalDivisor)
         var interval = config.adaptiveInterval
-            ? max(decodeIntervalSamples, bufferedSamples / 8)
+            ? max(decodeIntervalSamples, bufferedSamples / divisor)
             : decodeIntervalSamples
         interval = max(interval, minGapFromCostSamples)
 

@@ -137,8 +137,8 @@ Run [`build.sh`](../build.sh):
 
 It:
 
-1. Builds without signing.
-2. Re-signs with the hardcoded development certificate.
+1. Clears app-target incremental intermediates (`.build/Build/Intermediates.noindex/SameWave.build`) while preserving SPM caches, then builds an optimized `Release` app (`CONFIGURATION="${CONFIGURATION:-Release}"`) without signing and verifies bundled `default.metallib`.
+2. Re-signs embedded helpers, dylibs, frameworks, and the app with the hardcoded development certificate and verifies with `codesign --verify --deep --strict`.
 3. Stops the existing desktop SameWave process.
 4. Replaces `~/Desktop/SameWave.app`.
 5. Launches the app.

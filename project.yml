@@ -90,6 +90,8 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "6.0"
         MACOSX_DEPLOYMENT_TARGET: "26.0"
+        # MLX Metal shaders, bundled llama-server, and local XCFrameworks target Apple Silicon.
+        ARCHS: arm64
         CODE_SIGN_STYLE: Automatic
         # Local dev signing; process taps run fine with a dev signature.
         CODE_SIGN_IDENTITY: "-"
@@ -123,6 +125,7 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/SameWave.app/Contents/MacOS/SameWave"
         BUNDLE_LOADER: "$(TEST_HOST)"
         SWIFT_VERSION: "6.0"
+        ARCHS: arm64
         SWIFT_STRICT_CONCURRENCY: complete
 
 schemes:

@@ -222,6 +222,8 @@ private struct BenchmarkConfigSnapshot: Encodable {
     let min_silence_seconds: Double
     let vad_threshold: Float
     let decode_interval_seconds: Double
+    let adaptive_interval: Bool
+    let adaptive_interval_divisor: Int
     let max_segment_seconds: Double
     let power_saving: Bool
     let disable_vocab: Bool
@@ -495,13 +497,19 @@ final class AccuracyBenchmarkTests: XCTestCase {
         let minSilenceSeconds = env["SAMEWAVE_EVAL_MIN_SILENCE"].flatMap(Double.init)
             ?? VadChunkedConfig.defaultMinSilenceSeconds
         let vadThreshold = env["SAMEWAVE_EVAL_VAD_THRESHOLD"].flatMap(Float.init) ?? 0.5
+        let powerSaving = Self.parseBool(env["SAMEWAVE_EVAL_POWER_SAVING"], default: false)
         let decodeIntervalSeconds = env["SAMEWAVE_EVAL_DECODE_INTERVAL"].flatMap(Double.init)
-            ?? VadChunkedConfig().decodeIntervalSeconds
+            ?? (powerSaving
+                ? VadChunkedConfig.powerSavingDecodeIntervalSeconds
+                : VadChunkedConfig.defaultDecodeIntervalSeconds)
+        let adaptiveInterval = !Self.parseBool(env["SAMEWAVE_EVAL_DISABLE_ADAPTIVE_INTERVAL"], default: false)
+        let adaptiveIntervalDivisor = powerSaving
+            ? VadChunkedConfig.powerSavingAdaptiveDivisor
+            : VadChunkedConfig.defaultAdaptiveDivisor
         let maxSegmentSeconds = env["SAMEWAVE_EVAL_MAX_SEGMENT"].flatMap(Double.init)
             ?? VadChunkedConfig().maxSegmentSeconds
         let smartTurnEnabled = !Self.parseBool(env["SAMEWAVE_EVAL_DISABLE_SMART_TURN"], default: false)
         let agcEnabled = !Self.parseBool(env["SAMEWAVE_EVAL_DISABLE_AGC"], default: false)
-        let powerSaving = Self.parseBool(env["SAMEWAVE_EVAL_POWER_SAVING"], default: false)
         let disableVocab = Self.parseBool(env["SAMEWAVE_EVAL_DISABLE_VOCAB"], default: false)
         let diarizationEnabled = !Self.parseBool(env["SAMEWAVE_EVAL_DISABLE_DIARIZATION"], default: false)
         let translationEnabled = !Self.parseBool(env["SAMEWAVE_EVAL_DISABLE_TRANSLATION"], default: false)
@@ -608,7 +616,8 @@ final class AccuracyBenchmarkTests: XCTestCase {
             vadConfig.minSilenceSeconds = minSilenceSeconds
             vadConfig.smartTurnEnabled = smartTurnEnabled
             vadConfig.agcEnabled = agcEnabled
-            vadConfig.adaptiveInterval = powerSaving
+            vadConfig.adaptiveInterval = adaptiveInterval
+            vadConfig.adaptiveIntervalDivisor = adaptiveIntervalDivisor
 
             let speakerConfig = SpeakerTrackerConfig()
             let paragraphConfig = AcousticParagraphConfig()
@@ -807,6 +816,8 @@ final class AccuracyBenchmarkTests: XCTestCase {
                 min_silence_seconds: minSilenceSeconds,
                 vad_threshold: vadThreshold,
                 decode_interval_seconds: decodeIntervalSeconds,
+                adaptive_interval: adaptiveInterval,
+                adaptive_interval_divisor: adaptiveIntervalDivisor,
                 max_segment_seconds: maxSegmentSeconds,
                 power_saving: powerSaving,
                 disable_vocab: disableVocab,

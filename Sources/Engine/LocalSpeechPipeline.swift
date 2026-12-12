@@ -102,13 +102,22 @@ actor AudioChannelProcessor {
         lastFedEndSeconds = chunkEndSeconds
         if diarizer != nil {
             recentRawSamples.append(contentsOf: pcm16k)
-            if recentRawSamples.count > Self.recentCapacity {
+            if recentRawSamples.count > Self.recentCapacity + 16_000 {
                 recentRawSamples.removeFirst(recentRawSamples.count - Self.recentCapacity)
             }
         }
 
         let updates = await asr.accept(samples: pcm16k, chunkEndSeconds: chunkEndSeconds)
         await dispatch(updates)
+        if let diarizer, let diarizeQueue, let span = await asr.activeSpeechSpan {
+            await schedulePeekIfDue(
+                segmentID: span.segmentID,
+                startSeconds: span.startSeconds,
+                endSeconds: span.endSeconds,
+                diarizer: diarizer,
+                queue: diarizeQueue
+            )
+        }
     }
 
     func flush() async {
@@ -166,33 +175,33 @@ actor AudioChannelProcessor {
                         ])
                     }
                 })
-            } else if !update.isFinal {
-                await schedulePeekIfDue(update, diarizer: diarizer, queue: diarizeQueue)
             }
         }
     }
 
     private func schedulePeekIfDue(
-        _ update: ASRUpdate,
+        segmentID: Int,
+        startSeconds: Double,
+        endSeconds: Double,
         diarizer: SpeakerDiarizer,
         queue: CoalescingJobQueue<DiarizeKey, DiarizeTag>
     ) async {
-        let elapsed = update.endSeconds - update.startSeconds
+        let elapsed = endSeconds - startSeconds
         guard elapsed >= Self.peekEverySeconds else { return }
         if let prev = lastPeek,
-           prev.segmentID == update.segmentID,
+           prev.segmentID == segmentID,
            elapsed - prev.elapsedSeconds < Self.peekEverySeconds {
             return
         }
-        // Align the 1.5s pre-AGC raw peek window to `update.endSeconds` in shared stream time.
-        let lagSamples = max(0, Int(((lastFedEndSeconds - update.endSeconds) * Self.sampleRate).rounded()))
+        // Align the 1.5s pre-AGC raw peek window to `endSeconds` in shared stream time.
+        let lagSamples = max(0, Int(((lastFedEndSeconds - endSeconds) * Self.sampleRate).rounded()))
         let endIndex = recentRawSamples.count - lagSamples
         guard endIndex >= Self.peekWindowSamples else { return }
         let startIndex = endIndex - Self.peekWindowSamples
         let window = Array(recentRawSamples[startIndex..<endIndex])
-        lastPeek = (update.segmentID, elapsed)
+        lastPeek = (segmentID, elapsed)
 
-        let segID = update.segmentID
+        let segID = segmentID
         let scheduler = self.scheduler
         let eventLog = self.eventLog
         await queue.submit(.init(key: .peek, tag: .work) {
@@ -463,6 +472,22 @@ actor LocalSpeechPipeline {
         await runtime.updateTopic(snapshotTopic)
     }
 
+    private var effectiveVadConfig: VadChunkedConfig {
+        var cfg = config.vadChunkedConfig
+        if config.powerSavingMode {
+            cfg.decodeIntervalSeconds = max(
+                cfg.decodeIntervalSeconds,
+                VadChunkedConfig.powerSavingDecodeIntervalSeconds
+            )
+            cfg.adaptiveInterval = true
+            cfg.adaptiveIntervalDivisor = min(
+                max(1, cfg.adaptiveIntervalDivisor),
+                VadChunkedConfig.powerSavingAdaptiveDivisor
+            )
+        }
+        return cfg
+    }
+
     func openSystemChannel() throws -> AudioChannelFeed {
         if let systemFeed { return systemFeed }
         guard let asrBackend, let idAllocator, let scheduler else {
@@ -480,7 +505,7 @@ actor LocalSpeechPipeline {
             vad: vad,
             recognizer: asrBackend,
             turnDetector: turnDetector,
-            vadConfig: config.vadChunkedConfig,
+            vadConfig: effectiveVadConfig,
             segmentIDAllocator: segmentIDAllocator,
             idAllocator: idAllocator,
             scheduler: scheduler,
@@ -520,7 +545,7 @@ actor LocalSpeechPipeline {
             vad: vad,
             recognizer: asrBackend,
             turnDetector: turnDetector,
-            vadConfig: config.vadChunkedConfig,
+            vadConfig: effectiveVadConfig,
             segmentIDAllocator: segmentIDAllocator,
             idAllocator: idAllocator,
             scheduler: scheduler,
