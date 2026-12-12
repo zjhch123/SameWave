@@ -155,7 +155,7 @@
         }
       }
     },
-    "%lld saved terms · This meeting": {
+    "%lld saved terms": {
       "localizations": {
         "en": {
           "variations": {
@@ -163,22 +163,28 @@
               "one": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "%lld saved term · This meeting"
+                  "value": "%lld saved term"
                 }
               },
               "other": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "%lld saved terms · This meeting"
+                  "value": "%lld saved terms"
                 }
               }
             }
           }
         },
         "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已保存 %lld 个术语 · 本次会议"
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld 个已保存术语"
+                }
+              }
+            }
           }
         }
       }
@@ -592,22 +598,6 @@
         }
       }
     },
-    "Add Insight (⌘⇧A)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Add Insight (⌘⇧A)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "添加洞察 (⌘⇧A)"
-          }
-        }
-      }
-    },
     "Add Insight…": {
       "localizations": {
         "en": {
@@ -914,6 +904,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "应用语言"
+          }
+        }
+      }
+    },
+    "Applies to live recognition and translation.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies to live recognition and translation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "适用于实时识别和翻译。"
           }
         }
       }
@@ -1350,18 +1356,18 @@
         }
       }
     },
-    "Close Search (Esc)": {
+    "Close Search": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Close Search (Esc)"
+            "value": "Close Search"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "关闭搜索 (Esc)"
+            "value": "关闭搜索"
           }
         }
       }
@@ -2328,22 +2334,6 @@
         }
       }
     },
-    "Drafts are kept until you quit the app.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Drafts are kept until you quit the app."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "草稿保留到退出应用。"
-          }
-        }
-      }
-    },
     "Drag to reorder": {
       "localizations": {
         "en": {
@@ -2744,18 +2734,18 @@
         }
       }
     },
-    "Export Meeting (⌘⇧E)": {
+    "Export Meeting": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Export Meeting (⌘⇧E)"
+            "value": "Export Meeting"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "导出会议 (⌘⇧E)"
+            "value": "导出会议"
           }
         }
       }
@@ -2776,18 +2766,18 @@
         }
       }
     },
-    "Export Transcript (⌘⇧E)": {
+    "Export Transcript": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Export Transcript (⌘⇧E)"
+            "value": "Export Transcript"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "导出转录 (⌘⇧E)"
+            "value": "导出转录"
           }
         }
       }
@@ -3016,22 +3006,6 @@
         }
       }
     },
-    "Find in Transcript (⌘F)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Find in Transcript (⌘F)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在转录中查找 (⌘F)"
-          }
-        }
-      }
-    },
     "Find in Transcript…": {
       "localizations": {
         "en": {
@@ -3064,22 +3038,6 @@
         }
       }
     },
-    "Finish": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Finish"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "结束"
-          }
-        }
-      }
-    },
     "Finish Recording": {
       "localizations": {
         "en": {
@@ -3092,22 +3050,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "结束录制"
-          }
-        }
-      }
-    },
-    "Finish Recording (⌘⇧.)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Finish Recording (⌘⇧.)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "结束录制 (⌘⇧.)"
           }
         }
       }
@@ -3236,22 +3178,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "生成 %@"
-          }
-        }
-      }
-    },
-    "Generate %@ (⌘⇧G)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Generate %@ (⌘⇧G)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "生成%@ (⌘⇧G)"
           }
         }
       }
@@ -3416,6 +3342,22 @@
         }
       }
     },
+    "Generation unlocks once recording starts.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generation unlocks once recording starts."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始录制后即可生成。"
+          }
+        }
+      }
+    },
     "Go to Context": {
       "localizations": {
         "en": {
@@ -3460,22 +3402,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "隐藏悬浮字幕"
-          }
-        }
-      }
-    },
-    "Hide Floating Subtitles (⌘⇧F)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hide Floating Subtitles (⌘⇧F)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "隐藏悬浮字幕 (⌘⇧F)"
           }
         }
       }
@@ -4424,18 +4350,18 @@
         }
       }
     },
-    "Lock Click-Through (⌘⇧L to Unlock)": {
+    "Lock Click-Through": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lock Click-Through (⌘⇧L to Unlock)"
+            "value": "Lock Click-Through"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "锁定鼠标穿透（按 ⌘⇧L 解锁）"
+            "value": "锁定鼠标穿透"
           }
         }
       }
@@ -4456,18 +4382,18 @@
         }
       }
     },
-    "Locked · ⌘⇧L": {
+    "Locked": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Locked · ⌘⇧L"
+            "value": "Locked"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已锁定 · ⌘⇧L"
+            "value": "已锁定"
           }
         }
       }
@@ -4648,18 +4574,18 @@
         }
       }
     },
-    "Meeting Setup (⌘⇧P)": {
+    "Meeting Setup": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Meeting Setup (⌘⇧P)"
+            "value": "Meeting Setup"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "会议准备 (⌘⇧P)"
+            "value": "会议准备"
           }
         }
       }
@@ -5128,22 +5054,6 @@
         }
       }
     },
-    "New Meeting (⌘N)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "New Meeting (⌘N)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "新建会议 (⌘N)"
-          }
-        }
-      }
-    },
     "New Meeting with This Setup": {
       "localizations": {
         "en": {
@@ -5252,22 +5162,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "下一个匹配"
-          }
-        }
-      }
-    },
-    "Next Match (Return)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Next Match (Return)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "下一个匹配 (Return)"
           }
         }
       }
@@ -5924,22 +5818,6 @@
         }
       }
     },
-    "Pause Recording (⌘⇧R)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pause Recording (⌘⇧R)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂停录制 (⌘⇧R)"
-          }
-        }
-      }
-    },
     "Paused": {
       "localizations": {
         "en": {
@@ -6052,22 +5930,6 @@
         }
       }
     },
-    "Prepare custom insights now. Generation unlocks once recording starts.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Prepare custom insights now. Generation unlocks once recording starts."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "现在即可准备自定义洞察，开始录制后即可生成。"
-          }
-        }
-      }
-    },
     "Preparing documents…": {
       "localizations": {
         "en": {
@@ -6096,22 +5958,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "上一个匹配"
-          }
-        }
-      }
-    },
-    "Previous Match (⇧Return)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Previous Match (⇧Return)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "上一个匹配 (⇧Return)"
           }
         }
       }
@@ -6692,22 +6538,6 @@
         }
       }
     },
-    "Restored \"%@\"": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restored \"%@\""
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已恢复“%@”"
-          }
-        }
-      }
-    },
     "Resume": {
       "localizations": {
         "en": {
@@ -6736,22 +6566,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "继续录制"
-          }
-        }
-      }
-    },
-    "Resume Recording (⌘⇧R)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resume Recording (⌘⇧R)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "继续录制 (⌘⇧R)"
           }
         }
       }
@@ -6967,22 +6781,6 @@
         }
       }
     },
-    "Saved": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已保存"
-          }
-        }
-      }
-    },
     "Saved Insight Results": {
       "localizations": {
         "en": {
@@ -7075,22 +6873,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看已移除洞察的保存结果…"
-          }
-        }
-      }
-    },
-    "Saved terms apply immediately to live recognition and translation, and on Start or Resume.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved terms apply immediately to live recognition and translation, and on Start or Resume."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已保存词汇会立即应用于实时识别与翻译，也会在开始或恢复时生效。"
           }
         }
       }
@@ -7255,22 +7037,6 @@
         }
       }
     },
-    "Settings (⌘,)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Settings (⌘,)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "设置 (⌘,)"
-          }
-        }
-      }
-    },
     "Settings…": {
       "localizations": {
         "en": {
@@ -7347,22 +7113,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示悬浮字幕"
-          }
-        }
-      }
-    },
-    "Show Floating Subtitles (⌘⇧F)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show Floating Subtitles (⌘⇧F)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "显示悬浮字幕 (⌘⇧F)"
           }
         }
       }
@@ -7651,22 +7401,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "开始录制"
-          }
-        }
-      }
-    },
-    "Start Recording (⌘⇧R)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start Recording (⌘⇧R)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开始录制 (⌘⇧R)"
           }
         }
       }
@@ -8489,22 +8223,6 @@
         }
       }
     },
-    "Toggle AI Insights (⌘⇧I)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Toggle AI Insights (⌘⇧I)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换 AI 洞察 (⌘⇧I)"
-          }
-        }
-      }
-    },
     "Toggle English to Simplified Chinese translation": {
       "localizations": {
         "en": {
@@ -8533,22 +8251,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换侧边栏"
-          }
-        }
-      }
-    },
-    "Toggle Sidebar (⌘⌥S)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Toggle Sidebar (⌘⌥S)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换侧边栏 (⌘⌥S)"
           }
         }
       }
@@ -8727,22 +8429,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "撤销"
-          }
-        }
-      }
-    },
-    "Undo (⌘Z)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Undo (⌘Z)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "撤销 (⌘Z)"
           }
         }
       }

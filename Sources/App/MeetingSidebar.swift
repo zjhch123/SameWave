@@ -62,11 +62,12 @@ struct MeetingSidebar: View {
             } else {
                 ZStack(alignment: .bottom) {
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 3) {
+                        LazyVStack(alignment: .leading, spacing: 4) {
                             ForEach(filteredRecords) { record in recordRow(record) }
                         }
                         .padding(.horizontal, 10)
-                        .padding(.bottom, 22)
+                        .padding(.top, 2)
+                        .padding(.bottom, 24)
                     }
                     .clipped()
 
@@ -199,7 +200,7 @@ struct MeetingSidebar: View {
             }
             .buttonStyle(.plain)
             .disabled(activelyRecording || coordinator.isTransitioning)
-            .help(String(localized: "New Meeting (⌘N)"))
+            .help(String(localized: "New Meeting"))
             .accessibilityLabel(String(localized: "New Meeting"))
             .accessibilityIdentifier("sidebar.newMeetingButton")
             .padding(12)

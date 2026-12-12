@@ -12,12 +12,17 @@ struct MeetingContextView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             LabeledContent {
-                HStack {
+                HStack(spacing: 8) {
                     Spacer(minLength: 8)
-                    Text("\(record.documents.count)").font(.caption).foregroundStyle(.secondary)
+                    if !record.documents.isEmpty {
+                        Text("\(record.documents.count)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(SameWaveColors.tertiaryText)
+                    }
                     Button("Attach Markdown…") { choosingFiles = true }
                         .controlSize(.small).fixedSize()
                         .disabled(loadingTask != nil).focused($attachFocused)
+                        .help(String(localized: "UTF-8 Markdown · 3 MB per file · 30 MB per meeting"))
                 }
                 .accessibilityElement(children: .contain)
             } label: {
@@ -46,8 +51,6 @@ struct MeetingContextView: View {
             }
             if loadingTask != nil { ProgressView(String(localized: "Reading local files…")).controlSize(.small) }
             if let error { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
-            Text("UTF-8 Markdown · 3 MB per file · 30 MB per meeting")
-                .font(.caption).foregroundStyle(.secondary)
         }
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: VocabularyEditorView.markdownContentTypes,
                       allowsMultipleSelection: true) { result in

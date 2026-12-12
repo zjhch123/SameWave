@@ -191,13 +191,23 @@ final class MainViewRenderingTests: XCTestCase {
                 await coordinator.setAudioSource(mode)
                 for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                     let name = "source-switch-\(locale)-\(paused ? "paused" : "draft")-\(mode.rawValue)-\(theme)"
-                    let labels = chinese && mode == .both ? ["翻译为中文"] : [mode.localizedLabel]
+                    let labels = mode == .both
+                        ? [chinese ? "翻译为中文" : "Translate to Chinese"]
+                        : [mode.localizedLabel]
+                    let transportIDs = paused ? ["meeting.pauseResume", "meeting.end"] : ["meeting.start"]
+                    let dockIDs = ["meeting.translation", "meeting.audioSource"] + transportIDs
                     try await render(MeetingControlDock(coordinator: coordinator).padding(.top, 12),
                         size: NSSize(width: 350, height: 110), name: "\(name)-dock",
-                        expectedLabels: labels, appearance: NSAppearance(named: appearance))
+                        expectedLabels: labels,
+                        absentLabels: ["Start Recording", "Finish", "开始录制", "结束"],
+                        appearance: NSAppearance(named: appearance),
+                        expectedAccessibilityIDs: dockIDs)
                     try await render(MeetingControlDock(coordinator: coordinator).padding(.top, 12),
                         size: NSSize(width: 620, height: 80), name: "\(name)-dock-wide",
-                        expectedLabels: labels, appearance: NSAppearance(named: appearance))
+                        expectedLabels: labels,
+                        absentLabels: ["Start Recording", "Finish", "开始录制", "结束"],
+                        appearance: NSAppearance(named: appearance),
+                        expectedAccessibilityIDs: dockIDs)
                     try await render(FloatingSubtitleView(
                         coordinator: coordinator, settings: settings,
                         onApplyWindowBehavior: {}, onLockClickThrough: {},
@@ -996,10 +1006,10 @@ final class MainViewRenderingTests: XCTestCase {
     func testMeetingSectionsExistBeforeGenerationAndThroughFailure() async throws {
         let meetingID = UUID()
         let states: [(String, InsightEngine.State?, [String])] = [
-            ("empty", nil, ["Topics", "Suggestions", "Action Items", "Decisions", "Open Questions", "Generate"]),
+            ("empty", nil, ["Meeting Insights", "Generate Insights"]),
             ("generating", .generating, ["Generating", "Stop"]),
-            ("failed", .failed("The AI service is unavailable. Try again."), ["Topics", "Suggestions", "Retry"]),
-            ("cancelled", .cancelled, ["Topics", "Suggestions", "Action Items", "Decisions", "Open Questions"])
+            ("failed", .failed("The AI service is unavailable. Try again."), ["Meeting Insights", "Retry"]),
+            ("cancelled", .cancelled, ["Meeting Insights", "Update stopped"])
         ]
         for (name, state, expected) in states {
             try await render(InsightResultCard(meetingID: meetingID, configuration: .summary, snapshots: [],
@@ -1416,9 +1426,33 @@ final class MainViewRenderingTests: XCTestCase {
         try await dumpAudit(mainView, size: mainSize, filename: "audit-undo-toast-light-\(localeTag).png", appearance: .aqua)
         coordinator.undoCenter.undo()
 
-        // (e) Draft & Empty edge states (Light)
+        // (e) Draft & Empty edge states (Light) + Meeting Vocabulary sheet with Undo toast
         await coordinator.loadSession(draft)
         try await dumpAudit(mainView, size: mainSize, filename: "audit-draft-light-\(localeTag).png", appearance: .aqua)
+
+        let vocabUndoCenter = UndoToastCenter()
+        let vocabEditor = VocabularyEditorStore(
+            scope: .meeting,
+            aiSettings: aiSettings,
+            readPhrases: { draft.confirmedVocabulary },
+            replacePhrases: { try history.replaceVocabulary($0, in: draft) }
+        )
+        vocabEditor.remove("Kusto", undoCenter: vocabUndoCenter)
+        XCTAssertNil(vocabEditor.vocabularyMessage)
+        let vocabSheet = ZStack(alignment: .bottom) {
+            VocabularyEditorView(
+                editor: vocabEditor,
+                meetingDocuments: draft.orderedDocuments.map(\.source),
+                manageContext: {},
+                undoCenter: vocabUndoCenter
+            )
+            UndoToastView(center: vocabUndoCenter)
+                .padding(.bottom, 56)
+        }
+        .environment(navigation)
+        try await dumpAudit(vocabSheet, size: NSSize(width: 600, height: 540), filename: "audit-meeting-vocab-undo-light-\(localeTag).png", appearance: .aqua)
+        try await dumpAudit(vocabSheet, size: NSSize(width: 600, height: 540), filename: "audit-meeting-vocab-undo-dark-\(localeTag).png", appearance: .darkAqua)
+        vocabUndoCenter.undo()
 
         await coordinator.openHistory(emptyEnded)
         try await dumpAudit(mainView, size: mainSize, filename: "audit-ended-empty-transcript-light-\(localeTag).png", appearance: .aqua)

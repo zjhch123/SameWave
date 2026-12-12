@@ -3,17 +3,13 @@ import SwiftUI
 
 /// Named parts are always expanded and share their parent's version selection.
 struct MeetingSummaryCards: View {
-    let summary: MeetingSummary?
+    let summary: MeetingSummary
 
     var body: some View {
-        if let summary {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(summary.parts.enumerated()), id: \.element.id) { index, part in
-                    MeetingSummaryPartCard(part: part, slot: index)
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(summary.parts.enumerated()), id: \.element.id) { index, part in
+                MeetingSummaryPartCard(part: part, slot: index)
             }
-        } else {
-            SummaryTopicsPreviewPills()
         }
     }
 }
@@ -114,34 +110,6 @@ private struct MeetingSummaryPartCard: View {
     }
 }
 
-/// Compact topic chips showing what Meeting Insights extracts without empty-box noise.
-struct SummaryTopicsPreviewPills: View {
-    private let parts = MeetingSummary.empty.parts
-
-    var body: some View {
-        WrapChipsLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-            ForEach(Array(parts.enumerated()), id: \.element.id) { index, part in
-                let accent = InsightCardPalette.accent(index)
-                HStack(spacing: 5) {
-                    Image(systemName: part.symbol)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(accent)
-                    Text(LocalizedStringKey(part.title))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(SameWaveColors.secondaryText)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    Capsule()
-                        .fill(InsightCardPalette.fill(index))
-                        .overlay(Capsule().strokeBorder(InsightCardPalette.border(index), lineWidth: 0.75))
-                )
-            }
-        }
-    }
-}
-
 /// Calm shimmer skeleton for optimistic in-progress insight cards (respects Reduce Motion).
 struct InsightShimmerPlaceholder: View {
     var lineCount: Int = 3
@@ -168,51 +136,6 @@ struct InsightShimmerPlaceholder: View {
             }
         }
         .accessibilityHidden(true)
-    }
-}
-
-/// Lightweight flow layout for compact preview chips.
-private struct WrapChipsLayout: Layout {
-    var horizontalSpacing: CGFloat = 6
-    var verticalSpacing: CGFloat = 6
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var widest: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > maxWidth {
-                x = 0
-                y += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            widest = max(widest, x + size.width)
-            rowHeight = max(rowHeight, size.height)
-            x += size.width + horizontalSpacing
-        }
-        return CGSize(width: min(maxWidth, widest), height: y + rowHeight)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX
-        var y = bounds.minY
-        var rowHeight: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > bounds.maxX {
-                x = bounds.minX
-                y += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            rowHeight = max(rowHeight, size.height)
-            x += size.width + horizontalSpacing
-        }
     }
 }
 

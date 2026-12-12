@@ -9,6 +9,7 @@ struct InsightInspector: View {
     @State private var editingDefinition: InsightDefinition?
     @State private var addingInsight = false
     @State private var showArchivedSheet = false
+    @State private var addButtonHovered = false
 
     private var record: MeetingRecord? { coordinator.workspaceRecord }
 
@@ -67,13 +68,18 @@ struct InsightInspector: View {
                     addingInsight = true
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(SameWaveColors.secondaryText)
                         .frame(width: 26, height: 26)
-                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(SameWaveColors.subtlePillFill))
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(addButtonHovered ? SameWaveColors.hoverFill : .clear)
+                        )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(String(localized: "Add Insight (⌘⇧A)"))
+                .onHover { addButtonHovered = $0 }
+                .help(String(localized: "Add Insight"))
                 .accessibilityLabel(String(localized: "Add Insight"))
                 .accessibilityIdentifier("inspector.addInsightButton")
             }
@@ -97,14 +103,12 @@ struct InsightInspector: View {
 
         ScrollView {
             // Measure expanded cards together so scrolling never revises estimated heights.
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 16) {
                 if !aiSettings.isAvailable {
                     aiUnavailableBanner
                 }
 
-                if record.meetingStatus == .draft {
-                    draftNoticeBanner
-                } else if record.meetingStatus == .ended && !hasTranscript && record.insightSnapshots.isEmpty {
+                if record.meetingStatus == .ended && !hasTranscript && record.insightSnapshots.isEmpty {
                     emptyTranscriptNotice
                 }
 
@@ -130,7 +134,7 @@ struct InsightInspector: View {
                     customInsightsHeader(record)
 
                     if orderedDefinitions.isEmpty {
-                        emptyCustomInsightsCard
+                        emptyCustomInsightsCard(isDraft: record.meetingStatus == .draft)
                     } else {
                         ForEach(Array(orderedDefinitions.enumerated()), id: \.element.id) { index, definition in
                             card(
@@ -144,6 +148,13 @@ struct InsightInspector: View {
                                 canMoveUp: index > 0,
                                 canMoveDown: index < orderedDefinitions.count - 1
                             )
+                        }
+                        if record.meetingStatus == .draft {
+                            Text("Generation unlocks once recording starts.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(SameWaveColors.tertiaryText)
+                                .padding(.top, 2)
+                                .padding(.horizontal, 2)
                         }
                     }
                 }
@@ -183,8 +194,8 @@ struct InsightInspector: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.top, 14)
-            .padding(.bottom, 18)
+            .padding(.top, 16)
+            .padding(.bottom, 20)
         }
         .clipped()
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: orderedDefinitions.map(\.id))
@@ -224,29 +235,6 @@ struct InsightInspector: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(SameWaveColors.borderSubtle, lineWidth: 1)
-                )
-        )
-    }
-
-    private var draftNoticeBanner: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "waveform")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(SameWaveColors.accent)
-                .padding(.top, 1)
-            Text("Prepare custom insights now. Generation unlocks once recording starts.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(SameWaveColors.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(SameWaveColors.accent.opacity(0.07))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(SameWaveColors.accent.opacity(0.16), lineWidth: 0.75)
                 )
         )
     }
@@ -295,10 +283,10 @@ struct InsightInspector: View {
         )
     }
 
-    private var emptyCustomInsightsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func emptyCustomInsightsCard(isDraft: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             Text("Track recurring questions, risks, or follow-ups tailored to this meeting.")
-                .font(.system(size: 11.5))
+                .font(.system(size: 12))
                 .foregroundStyle(SameWaveColors.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             if coordinator.history != nil {
@@ -322,8 +310,14 @@ struct InsightInspector: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("inspector.inlineAddInsightButton")
             }
+            if isDraft {
+                Text("Generation unlocks once recording starts.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(SameWaveColors.tertiaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -369,7 +363,7 @@ struct InsightInspector: View {
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(SameWaveColors.secondaryText)
             Spacer(minLength: 4)
-            if aiSettings.isEnabled && hasDefinitions {
+            if aiSettings.isEnabled && hasDefinitions && record.meetingStatus != .draft {
                 if generating { ProgressView().controlSize(.mini) }
                 Button(generating ? String(localized: "Stop") : String(localized: "Generate All")) {
                     if generating { coordinator.insights?.cancelBatch(record.id) }
@@ -420,7 +414,7 @@ struct InsightInspector: View {
                 : isSummary ? String(localized: "Generate a summary of the complete meeting.")
                 : (record.meetingStatus == .draft ? String(localized: "Ready when the conversation starts.")
                    : String(localized: "Generate from the conversation so far.")),
-            generate: aiSettings.isEnabled ? {
+            generate: (aiSettings.isEnabled && record.meetingStatus != .draft) ? {
                 if isSummary && primaryCTA {
                     coordinator.generatePrimaryInsights()
                 } else {

@@ -122,7 +122,7 @@ struct UndoToastView: View {
                                 .background(Capsule().fill(SameWaveColors.accent))
                         }
                         .buttonStyle(.plain)
-                        .help(String(localized: "Undo (⌘Z)"))
+                        .help(String(localized: "Undo"))
                         .accessibilityLabel(String(localized: "Undo"))
                         .accessibilityIdentifier("toast.undoButton")
                         .background {

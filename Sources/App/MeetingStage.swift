@@ -196,7 +196,7 @@ struct MeetingStage: View {
                 .background(Capsule().fill(SameWaveColors.accent))
             }
             .buttonStyle(.plain)
-            .help(String(localized: "New Meeting (⌘N)"))
+            .help(String(localized: "New Meeting"))
             .padding(.top, 4)
             .accessibilityIdentifier("stage.emptyNewMeetingButton")
             Spacer()
@@ -220,8 +220,7 @@ private struct StageHeader: View {
             iconButton(
                 "sidebar.left",
                 label: String(localized: "Toggle Sidebar"),
-                help: String(localized: "Toggle Sidebar (⌘⌥S)"),
-                active: sidebarOpen
+                help: String(localized: "Toggle Sidebar")
             ) {
                 sidebarOpen.toggle()
             }
@@ -248,8 +247,8 @@ private struct StageHeader: View {
                 }
                 .layoutPriority(1)
                 .frame(minWidth: 130, maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 6)
-                .padding(.trailing, 4)
+                .padding(.leading, 8)
+                .padding(.trailing, 8)
 
                 if record.hasRefinement {
                     Picker("", selection: Binding(
@@ -262,40 +261,44 @@ private struct StageHeader: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .fixedSize()
-                    .padding(.trailing, 2)
+                    .padding(.trailing, 6)
                 }
 
-                if aiSettings.isEnabled && !record.lines.isEmpty { refineButton(record) }
+                HStack(spacing: 4) {
+                    if aiSettings.isEnabled && !record.lines.isEmpty { refineButton(record) }
 
-                if canSearchTranscript {
-                    iconButton(
-                        "magnifyingglass",
-                        label: String(localized: "Find in Transcript"),
-                        help: String(localized: "Find in Transcript (⌘F)"),
-                        active: coordinator.uiState.isTranscriptSearchPresented
-                    ) {
-                        coordinator.uiState.isTranscriptSearchPresented.toggle()
+                    if canSearchTranscript {
+                        iconButton(
+                            "magnifyingglass",
+                            label: String(localized: "Find in Transcript"),
+                            help: String(localized: "Find in Transcript"),
+                            active: coordinator.uiState.isTranscriptSearchPresented
+                        ) {
+                            coordinator.uiState.isTranscriptSearchPresented.toggle()
+                        }
+                        .accessibilityIdentifier("stage.findButton")
                     }
-                    .accessibilityIdentifier("stage.findButton")
+
+                    iconButton(
+                        "slider.horizontal.3",
+                        label: String(localized: "Setup"),
+                        help: String(localized: "Meeting Setup")
+                    ) {
+                        coordinator.uiState.isMeetingSetupPresented = true
+                    }
+                    .accessibilityIdentifier("stage.setupButton")
+
+                    iconButton(
+                        "square.and.arrow.up",
+                        label: String(localized: "Export"),
+                        help: String(localized: "Export Meeting")
+                    ) {
+                        TranscriptExporter.exportRecord(record)
+                    }
+                    .accessibilityIdentifier("stage.exportButton")
                 }
 
-                iconButton(
-                    "slider.horizontal.3",
-                    label: String(localized: "Setup"),
-                    help: String(localized: "Meeting Setup (⌘⇧P)")
-                ) {
-                    coordinator.uiState.isMeetingSetupPresented = true
-                }
-                .accessibilityIdentifier("stage.setupButton")
-
-                iconButton(
-                    "square.and.arrow.up",
-                    label: String(localized: "Export"),
-                    help: String(localized: "Export Meeting (⌘⇧E)")
-                ) {
-                    TranscriptExporter.exportRecord(record)
-                }
-                .accessibilityIdentifier("stage.exportButton")
+                toolbarGroupDivider
             } else if let record = coordinator.workspaceRecord {
                 HStack(spacing: 8) {
                     if record.hasTitle {
@@ -309,7 +312,7 @@ private struct StageHeader: View {
                         .fixedSize()
                 }
                 .layoutPriority(1)
-                .padding(.leading, 6)
+                .padding(.leading, 8)
 
                 Spacer(minLength: 8)
 
@@ -331,59 +334,63 @@ private struct StageHeader: View {
                         .pickerStyle(.segmented)
                         .labelsHidden()
                         .fixedSize()
-                        .padding(.trailing, 2)
+                        .padding(.trailing, 6)
                         .accessibilityIdentifier("stage.liveRefinedPicker")
                     }
 
-                    if coordinator.canShowLiveRollingRefinementControls {
-                        let active = coordinator.engineSettings.liveRollingRefinementEnabled
-                        iconButton(
-                            "wand.and.stars",
-                            label: String(localized: "Live Auto-Refine"),
-                            help: active
-                                ? String(localized: "Live Auto-Refine: On")
-                                : String(localized: "Live Auto-Refine: Off"),
-                            active: active
-                        ) {
-                            Task { await coordinator.setLiveRollingRefinementEnabled(!active) }
+                    HStack(spacing: 4) {
+                        if coordinator.canShowLiveRollingRefinementControls {
+                            let active = coordinator.engineSettings.liveRollingRefinementEnabled
+                            iconButton(
+                                "wand.and.stars",
+                                label: String(localized: "Live Auto-Refine"),
+                                help: active
+                                    ? String(localized: "Live Auto-Refine: On")
+                                    : String(localized: "Live Auto-Refine: Off"),
+                                active: active
+                            ) {
+                                Task { await coordinator.setLiveRollingRefinementEnabled(!active) }
+                            }
+                            .accessibilityIdentifier("stage.liveAutoRefineToggle")
                         }
-                        .accessibilityIdentifier("stage.liveAutoRefineToggle")
+
+                        if canSearchTranscript {
+                            iconButton(
+                                "magnifyingglass",
+                                label: String(localized: "Find in Transcript"),
+                                help: String(localized: "Find in Transcript"),
+                                active: coordinator.uiState.isTranscriptSearchPresented
+                            ) {
+                                coordinator.uiState.isTranscriptSearchPresented.toggle()
+                            }
+                            .accessibilityIdentifier("stage.findButton")
+                        }
+
+                        iconButton(
+                            "slider.horizontal.3",
+                            label: String(localized: "Setup"),
+                            help: String(localized: "Meeting Setup")
+                        ) {
+                            coordinator.uiState.isMeetingSetupPresented = true
+                        }
+                        .accessibilityIdentifier("stage.setupButton")
+
+                        if coordinator.store.hasContent {
+                            iconButton(
+                                "square.and.arrow.up",
+                                label: String(localized: "Export"),
+                                help: String(localized: "Export Transcript")
+                            ) {
+                                TranscriptExporter.exportWithPanel(
+                                    store: coordinator.store,
+                                    showsSourceEcho: coordinator.translateToChinese
+                                )
+                            }
+                            .accessibilityIdentifier("stage.exportButton")
+                        }
                     }
 
-                    if canSearchTranscript {
-                        iconButton(
-                            "magnifyingglass",
-                            label: String(localized: "Find in Transcript"),
-                            help: String(localized: "Find in Transcript (⌘F)"),
-                            active: coordinator.uiState.isTranscriptSearchPresented
-                        ) {
-                            coordinator.uiState.isTranscriptSearchPresented.toggle()
-                        }
-                        .accessibilityIdentifier("stage.findButton")
-                    }
-
-                    iconButton(
-                        "slider.horizontal.3",
-                        label: String(localized: "Setup"),
-                        help: String(localized: "Meeting Setup (⌘⇧P)")
-                    ) {
-                        coordinator.uiState.isMeetingSetupPresented = true
-                    }
-                    .accessibilityIdentifier("stage.setupButton")
-
-                    if coordinator.store.hasContent {
-                        iconButton(
-                            "square.and.arrow.up",
-                            label: String(localized: "Export"),
-                            help: String(localized: "Export Transcript (⌘⇧E)")
-                        ) {
-                            TranscriptExporter.exportWithPanel(
-                                store: coordinator.store,
-                                showsSourceEcho: coordinator.translateToChinese
-                            )
-                        }
-                        .accessibilityIdentifier("stage.exportButton")
-                    }
+                    toolbarGroupDivider
                 }
             } else {
                 Spacer()
@@ -391,24 +398,25 @@ private struct StageHeader: View {
                 Spacer()
             }
 
-            iconButton(
-                "sidebar.right",
-                label: String(localized: "Toggle AI Insights"),
-                help: String(localized: "Toggle AI Insights (⌘⇧I)"),
-                active: inspectorOpen
-            ) {
-                inspectorOpen.toggle()
-            }
-            .accessibilityIdentifier("stage.inspectorToggle")
+            HStack(spacing: 4) {
+                iconButton(
+                    "sidebar.right",
+                    label: String(localized: "Toggle AI Insights"),
+                    help: String(localized: "Toggle AI Insights")
+                ) {
+                    inspectorOpen.toggle()
+                }
+                .accessibilityIdentifier("stage.inspectorToggle")
 
-            iconButton(
-                "gearshape",
-                label: String(localized: "Settings"),
-                help: String(localized: "Settings (⌘,)")
-            ) {
-                settingsNavigation.openSettings()
+                iconButton(
+                    "gearshape",
+                    label: String(localized: "Settings"),
+                    help: String(localized: "Settings")
+                ) {
+                    settingsNavigation.openSettings()
+                }
+                .accessibilityIdentifier("Settings")
             }
-            .accessibilityIdentifier("Settings")
         }
         .padding(.horizontal, 14)
         .sheet(isPresented: Binding(
@@ -519,7 +527,7 @@ private struct StageHeader: View {
             isBusy: busy,
             isFailed: failed,
             label: accessibilityTitle,
-            help: refinement?.errorMessage ?? refinement?.titleErrorMessage ?? "\(accessibilityTitle) (⌘⇧T)"
+            help: refinement?.errorMessage ?? refinement?.titleErrorMessage ?? accessibilityTitle
         ) {
             if configured {
                 coordinator.refinement(for: record, settings: aiSettings)?.start(
@@ -531,6 +539,13 @@ private struct StageHeader: View {
         }
         .accessibilityIdentifier("stage.refineButton")
         .disabled(busy || record.lines.isEmpty)
+    }
+
+    private var toolbarGroupDivider: some View {
+        Rectangle()
+            .fill(SameWaveColors.borderSubtle)
+            .frame(width: 1, height: 15)
+            .padding(.horizontal, 6)
     }
 
     private func iconButton(
@@ -735,7 +750,7 @@ struct MeetingControlDock: View {
                     }
                 }
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Image(systemName: audioSourceIcon)
                         .font(.system(size: 12.5, weight: .medium))
                     Text(coordinator.audioSource.localizedLabel)
@@ -745,7 +760,7 @@ struct MeetingControlDock: View {
                         .foregroundStyle(SameWaveColors.tertiaryText)
                 }
                 .foregroundStyle(SameWaveColors.primaryText)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 11)
                 .frame(height: 30)
                 .background(Capsule().fill(SameWaveColors.subtlePillFill))
                 .accessibilityElement(children: .combine)
@@ -789,8 +804,8 @@ struct MeetingControlDock: View {
                     floatingSubtitles.isVisible ? "pip.fill" : "pip",
                     active: floatingSubtitles.isVisible,
                     help: floatingSubtitles.isVisible
-                        ? String(localized: "Hide Floating Subtitles (⌘⇧F)")
-                        : String(localized: "Show Floating Subtitles (⌘⇧F)")
+                        ? String(localized: "Hide Floating Subtitles")
+                        : String(localized: "Show Floating Subtitles")
                 ) {
                     floatingSubtitles.toggle()
                 }
@@ -803,7 +818,7 @@ struct MeetingControlDock: View {
                 dockCircleButton(
                     coordinator.isPaused ? "play.fill" : "pause.fill",
                     active: true,
-                    help: coordinator.isPaused ? String(localized: "Resume Recording (⌘⇧R)") : String(localized: "Pause Recording (⌘⇧R)")
+                    help: coordinator.isPaused ? String(localized: "Resume Recording") : String(localized: "Pause Recording")
                 ) {
                     Task {
                         if coordinator.isPaused { await coordinator.resume() }
@@ -813,16 +828,23 @@ struct MeetingControlDock: View {
                 .disabled(!coordinator.sessionState.acceptsCaptureControls)
                 .accessibilityIdentifier("meeting.pauseResume")
 
-                primaryButton(icon: "stop.fill", label: String(localized: "Finish"), color: SameWaveColors.danger) {
+                dockPrimaryIconButton(
+                    icon: "stop.fill",
+                    help: String(localized: "Finish Recording"),
+                    color: SameWaveColors.danger
+                ) {
                     Task { await coordinator.stop() }
                 }
-                .help(String(localized: "Finish Recording (⌘⇧.)"))
                 .accessibilityIdentifier("meeting.end")
             } else {
-                primaryButton(icon: "play.fill", label: String(localized: "Start Recording"), color: SameWaveColors.accent) {
+                dockPrimaryIconButton(
+                    icon: "play.fill",
+                    help: String(localized: "Start Recording"),
+                    color: SameWaveColors.accent,
+                    opticalOffsetX: 1
+                ) {
                     Task { await coordinator.startGlobal() }
                 }
-                .help(String(localized: "Start Recording (⌘⇧R)"))
                 .accessibilityIdentifier("meeting.start")
             }
         }
@@ -854,17 +876,24 @@ struct MeetingControlDock: View {
             .padding(.horizontal, 2)
     }
 
-    private func primaryButton(icon: String, label: String, color: Color,
-                               action: @escaping () -> Void) -> some View {
+    private func dockPrimaryIconButton(
+        icon: String,
+        help: String,
+        color: Color,
+        opticalOffsetX: CGFloat = 0,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            Label(label, systemImage: icon)
+            Image(systemName: icon)
                 .font(.system(size: 12.5, weight: .semibold))
+                .offset(x: opticalOffsetX)
                 .foregroundStyle(.white)
-                .padding(.horizontal, 15)
-                .frame(height: 30)
-                .background(Capsule().fill(color))
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(color))
         }
         .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 

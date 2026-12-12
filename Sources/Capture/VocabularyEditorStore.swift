@@ -110,13 +110,17 @@ final class VocabularyEditorStore {
         commit {
             try replacePhrases(phrases.filter { $0 != phrase })
             if editingPhrase == phrase { cancelEditing() }
-            vocabularyMessage = String(localized: "Term removed")
-            undoCenter?.enqueue(
-                message: String(localized: "Removed \"\(phrase)\""),
-                onUndo: { [weak self] in
-                    try self?.restorePhrase(phrase)
-                }
-            )
+            if let undoCenter {
+                vocabularyMessage = nil
+                undoCenter.enqueue(
+                    message: String(localized: "Removed \"\(phrase)\""),
+                    onUndo: { [weak self] in
+                        try self?.restorePhrase(phrase)
+                    }
+                )
+            } else {
+                vocabularyMessage = String(localized: "Term removed")
+            }
         }
     }
 
@@ -124,7 +128,7 @@ final class VocabularyEditorStore {
         let updated = SpeechVocabularySettings.normalized(phrases + [phrase])
         try replacePhrases(updated)
         vocabularyError = nil
-        vocabularyMessage = String(localized: "Restored \"\(phrase)\"")
+        vocabularyMessage = nil
     }
 
     private func commit(_ operation: () throws -> Void) {

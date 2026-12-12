@@ -192,7 +192,7 @@ struct TranscriptSearchBar: View {
                 .buttonStyle(.plain)
                 .disabled(search.matchCount == 0)
                 .foregroundStyle(search.matchCount == 0 ? SameWaveColors.tertiaryText.opacity(0.45) : SameWaveColors.primaryText)
-                .help(String(localized: "Previous Match (⇧Return)"))
+                .help(String(localized: "Previous Match"))
                 .accessibilityLabel(String(localized: "Previous Match"))
                 .accessibilityIdentifier("transcriptSearch.previous")
 
@@ -207,7 +207,7 @@ struct TranscriptSearchBar: View {
                 .buttonStyle(.plain)
                 .disabled(search.matchCount == 0)
                 .foregroundStyle(search.matchCount == 0 ? SameWaveColors.tertiaryText.opacity(0.45) : SameWaveColors.primaryText)
-                .help(String(localized: "Next Match (Return)"))
+                .help(String(localized: "Next Match"))
                 .accessibilityLabel(String(localized: "Next Match"))
                 .accessibilityIdentifier("transcriptSearch.next")
             }
@@ -219,7 +219,7 @@ struct TranscriptSearchBar: View {
             }
             .controlSize(.small)
             .buttonStyle(.bordered)
-            .help(String(localized: "Close Search (Esc)"))
+            .help(String(localized: "Close Search"))
             .accessibilityIdentifier("transcriptSearch.close")
         }
         .padding(.horizontal, 16)

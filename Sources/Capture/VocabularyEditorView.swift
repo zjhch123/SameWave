@@ -40,9 +40,15 @@ struct VocabularyEditorView: View {
             Form {
                 extraction
                 if showsSuggestions { VocabularySuggestionsView(editor: editor, focus: $focus) }
-                VocabularySavedTermsView(editor: editor, undoCenter: activeUndoCenter, focus: $focus)
+                VocabularySavedTermsView(
+                    editor: editor,
+                    undoCenter: activeUndoCenter,
+                    showsScopeLabel: isEmbeddedInSettings,
+                    focus: $focus
+                )
             }
             .formStyle(.grouped)
+            .clipped()
             .scrollPosition($position)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
                 if trackingScroll { editor.scrollOffset = max(0, offset) }
@@ -50,11 +56,11 @@ struct VocabularyEditorView: View {
             if !isEmbeddedInSettings {
                 Divider()
                 HStack {
-                    Text("Drafts are kept until you quit the app.")
-                        .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Done") { dismiss() }
-                }.padding(12)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
         }
         .frame(width: 600, height: isEmbeddedInSettings ? nil : 540)
@@ -261,12 +267,15 @@ private struct VocabularySuggestionsView: View {
 private struct VocabularySavedTermsView: View {
     @Bindable var editor: VocabularyEditorStore
     let undoCenter: UndoToastCenter
+    var showsScopeLabel = true
     @FocusState<VocabularyEditorStore.Focus?>.Binding var focus: VocabularyEditorStore.Focus?
 
     var body: some View {
         SwiftUI.Section {
             HStack {
-                Text(editor.scopeLabel).foregroundStyle(.secondary)
+                if showsScopeLabel {
+                    Text(editor.scopeLabel).foregroundStyle(.secondary)
+                }
                 Spacer()
                 if editor.isAddingTerms {
                     Button("Hide") { editor.isAddingTerms = false; editor.focusedField = nil; focus = nil }
@@ -318,7 +327,7 @@ private struct VocabularySavedTermsView: View {
                 Text("\(editor.phrases.count)").foregroundStyle(.secondary)
             }
         } footer: {
-            Text("Saved terms apply immediately to live recognition and translation, and on Start or Resume.")
+            Text("Applies to live recognition and translation.")
         }
     }
 }

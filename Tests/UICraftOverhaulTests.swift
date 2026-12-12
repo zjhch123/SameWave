@@ -190,9 +190,40 @@ final class UICraftOverhaulTests: XCTestCase {
         editor.remove("SwiftData", undoCenter: undoCenter)
         XCTAssertEqual(editor.phrases, ["XPay", "Kusto"])
         XCTAssertTrue(undoCenter.canUndo)
+        XCTAssertNil(editor.vocabularyMessage, "Undo toast handles removal confirmation without a duplicate inline message")
 
         XCTAssertTrue(undoCenter.undo())
         XCTAssertEqual(Set(editor.phrases), ["XPay", "SwiftData", "Kusto"])
+        XCTAssertNil(editor.vocabularyMessage)
+
+        editor.remove("XPay", undoCenter: nil)
+        XCTAssertEqual(editor.vocabularyMessage, String(localized: "Term removed"))
+    }
+
+    func testZeroVisibleShortcutGlyphsInUIStringsAndTooltips() throws {
+        let repoRoot = URL(filePath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let sourcesDir = repoRoot.appending(path: "Sources")
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(
+            at: sourcesDir,
+            includingPropertiesForKeys: nil
+        ))
+        let forbidden = ["⌘", "⇧", "⌥", "⌃", "Cmd+", "Ctrl+", "Option+", "Shift+", "Command+", "(Return)", "(Esc)"]
+        var violations: [String] = []
+
+        for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
+            let text = try String(contentsOf: fileURL, encoding: .utf8)
+            for (index, rawLine) in text.components(separatedBy: .newlines).enumerated() {
+                let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("//") { continue }
+                let codePart = rawLine.components(separatedBy: "//").first ?? rawLine
+                for token in forbidden where codePart.contains(token) {
+                    violations.append("\(fileURL.lastPathComponent):\(index + 1) contains '\(token)'")
+                }
+            }
+        }
+        XCTAssertTrue(violations.isEmpty, "Visible UI strings/tooltips must not display keyboard shortcuts:\n\(violations.joined(separator: "\n"))")
     }
 
     func testOptimisticMeetingRenamePersists() throws {

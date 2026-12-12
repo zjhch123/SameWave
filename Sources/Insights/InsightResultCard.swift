@@ -132,8 +132,6 @@ struct InsightResultCard: View {
                         .foregroundStyle(SameWaveColors.secondaryText)
                 }
 
-                SummaryTopicsPreviewPills()
-
                 if let generate {
                     Button(action: generate) {
                         HStack(spacing: 6) {
@@ -154,7 +152,7 @@ struct InsightResultCard: View {
                     .disabled(!canGenerate || isInProgress || !unsaved.isEmpty)
                     .help(isFailed
                           ? String(localized: "Retry \(configuration.displayTitle)")
-                          : String(localized: "Generate \(configuration.displayTitle) (⌘⇧G)"))
+                          : String(localized: "Generate \(configuration.displayTitle)"))
                     .accessibilityLabel("Generate \(configuration.displayTitle)")
                     .accessibilityIdentifier("insight.generate.\(configuration.id)")
                 }
@@ -190,28 +188,21 @@ struct InsightResultCard: View {
     // MARK: - Compact Ungenerated Custom Insight Row
 
     private var compactRow: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(InsightCardPalette.accent(tone))
-                .frame(width: 7, height: 7)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 8) {
+                Circle()
+                    .fill(InsightCardPalette.accent(tone))
+                    .frame(width: 7, height: 7)
 
-            VStack(alignment: .leading, spacing: 1) {
                 Text(configuration.displayTitle)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(SameWaveColors.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Text(automatic ? String(localized: "Auto · \(configuration.scope.label)") : configuration.scope.label)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(SameWaveColors.tertiaryText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .layoutPriority(1)
+                    .layoutPriority(1)
 
-            Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
-            HStack(spacing: 3) {
                 if let generate {
                     Button(action: generate) {
                         HStack(spacing: 3) {
@@ -223,7 +214,7 @@ struct InsightResultCard: View {
                         }
                         .fixedSize()
                         .foregroundStyle(canGenerate ? SameWaveColors.accent : SameWaveColors.tertiaryText)
-                        .padding(.horizontal, 7)
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 3.5)
                         .background(Capsule().fill(SameWaveColors.accent.opacity(canGenerate ? 0.12 : 0.05)))
                     }
@@ -234,13 +225,23 @@ struct InsightResultCard: View {
                     .accessibilityLabel("Generate \(configuration.displayTitle)")
                     .accessibilityIdentifier("insight.generate.\(configuration.id)")
                 }
+            }
+
+            HStack(alignment: .center, spacing: 6) {
+                Text(automatic ? String(localized: "Auto · \(configuration.scope.label)") : configuration.scope.label)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(SameWaveColors.tertiaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.leading, 15)
+
+                Spacer(minLength: 6)
 
                 inlineManagementButtons
             }
-            .fixedSize()
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -330,7 +331,7 @@ struct InsightResultCard: View {
             }
             .buttonStyle(.plain)
             .disabled(!canGenerate || isInProgress || !unsaved.isEmpty)
-            .opacity(isSummaryConfig || isHovered || isFailed || isInProgress ? 0.85 : 0.45)
+            .opacity(isSummaryConfig || isHovered || isFailed || isInProgress ? 0.8 : 0.001)
             .help(isFailed ? String(localized: "Retry \(configuration.displayTitle)")
                   : String(localized: "Regenerate \(configuration.displayTitle)"))
             .accessibilityLabel(isFailed ? String(localized: "Retry \(configuration.displayTitle)")
@@ -395,7 +396,7 @@ struct InsightResultCard: View {
                     .accessibilityIdentifier("insight.remove.\(configuration.id)")
                 }
             }
-            .opacity(isHovered ? 1 : 0.25)
+            .opacity(isHovered ? 1 : 0.001)
         }
     }
 
@@ -410,7 +411,7 @@ struct InsightResultCard: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity(isSummaryConfig || isHovered || copied ? 0.85 : 0.3)
+        .opacity(isSummaryConfig || isHovered || copied ? 0.8 : 0.001)
         .help(String(localized: "Copy Insight"))
         .accessibilityLabel("Copy \(configuration.displayTitle)")
         .accessibilityIdentifier("insight.copy.\(configuration.id)")
