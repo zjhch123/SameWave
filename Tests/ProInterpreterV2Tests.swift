@@ -1662,6 +1662,246 @@ final class ProInterpreterV2Tests: XCTestCase {
         let hasSmartTurn = await runtime.hasSmartTurn
         XCTAssertFalse(hasSmartTurn)
     }
+
+    // MARK: - Thermal & Power Efficiency: Refine Single-Pass LLM & Adaptive Preview Cadence
+
+    func testRefineModeWithDraftSkipsMidSentenceLLMAndPreservesContinueAndNoDraftPaths() async {
+        actor CountingDraft: DraftTranslatorProtocol {
+            private(set) var calls: [String] = []
+            func translate(_ text: String) async throws -> String {
+                calls.append(text)
+                return "草稿:\(text)"
+            }
+        }
+
+        actor CountingLLM: IncrementalTranslatorProtocol {
+            struct Call: Equatable, Sendable {
+                let source: String
+                let prefix: String
+                let partial: Bool
+                let isFullTranslate: Bool
+            }
+            private(set) var calls: [Call] = []
+            func translate(_ text: String, context: [TranslationContextPair]) async throws -> String {
+                calls.append(Call(source: text, prefix: "", partial: false, isFullTranslate: true))
+                return "精译:\(text)"
+            }
+            func continueTranslation(
+                source: String,
+                targetPrefix: String,
+                context: [TranslationContextPair],
+                partial: Bool
+            ) async throws -> String {
+                calls.append(Call(source: source, prefix: targetPrefix, partial: partial, isFullTranslate: false))
+                if !partial {
+                    return targetPrefix.isEmpty ? "续译:\(source)" : "\(targetPrefix)完成。"
+                }
+                return source.contains("Friday") ? "我们周五发布新版本" : "我们周五"
+            }
+        }
+
+        // 1. `.refine` + `draftTranslator != nil` -> 0 mid-sentence LLM calls, live draft shown, 1 final LLM call!
+        let draft1 = CountingDraft()
+        let llm1 = CountingLLM()
+        let refineWithDraft = TranslationScheduler(
+            draft: draft1,
+            llm: llm1,
+            config: TranslationSchedulerConfig(commitMinNewWords: 2, commitOnClause: true, finalMode: .refine),
+            translateEnabled: true,
+            publishInterval: .zero
+        )
+        await refineWithDraft.handle(
+            .progress(sid: 0, committed: "We ship on", tentative: "Friday", segmentID: 0, startSeconds: 0, endSeconds: 1.5),
+            defaultSpeaker: .remote(label: "S1")
+        )
+        _ = await refineWithDraft.waitUntilIdle(timeout: .seconds(2))
+        await refineWithDraft.handle(
+            .progress(sid: 0, committed: "We ship on Friday, please", tentative: "review", segmentID: 0, startSeconds: 0, endSeconds: 3.0),
+            defaultSpeaker: .remote(label: "S1")
+        )
+        _ = await refineWithDraft.waitUntilIdle(timeout: .seconds(2))
+
+        let midLLM1 = await llm1.calls
+        let midDraft1 = await draft1.calls
+        let midSnap1 = await refineWithDraft.snapshot()
+        XCTAssertTrue(midLLM1.isEmpty, ".refine with active draftTranslator must make 0 mid-sentence LLM calls")
+        XCTAssertEqual(midDraft1.count, 2, "Opus-MT draft should update live during progress")
+        XCTAssertEqual(midSnap1.sentences[0].zhDraft, "草稿:We ship on Friday, please review")
+        XCTAssertEqual(midSnap1.sentences[0].chineseParts().unstable, "草稿:We ship on Friday, please review")
+
+        await refineWithDraft.handle(
+            .final(sid: 0, text: "We ship on Friday, please review.", segmentID: 0, startSeconds: 0, endSeconds: 4.0, isUpgradedFinal: true),
+            defaultSpeaker: .remote(label: "S1")
+        )
+        _ = await refineWithDraft.waitUntilIdle(timeout: .seconds(2))
+        // Identical Pass-2 repeat for the same already-translated text must not invoke LLM a second time.
+        await refineWithDraft.handle(
+            .final(sid: 0, text: "We ship on Friday, please review.", segmentID: 0, startSeconds: 0, endSeconds: 4.0, isUpgradedFinal: true),
+            defaultSpeaker: .remote(label: "S1")
+        )
+        _ = await refineWithDraft.waitUntilIdle(timeout: .seconds(2))
+
+        let finalLLM1 = await llm1.calls
+        let finalSnap1 = await refineWithDraft.snapshot()
+        XCTAssertEqual(finalLLM1.count, 1, ".refine with draft must make exactly 1 final LLM call")
+        XCTAssertTrue(finalLLM1[0].isFullTranslate)
+        XCTAssertEqual(finalSnap1.sentences[0].zhCommitted, "精译:We ship on Friday, please review.")
+        XCTAssertTrue(finalSnap1.sentences[0].translated)
+
+        // 2. `.refine` + `draftTranslator == nil` -> still runs mid-sentence LLM commits!
+        let llm2 = CountingLLM()
+        let refineWithoutDraft = TranslationScheduler(
+            draft: nil,
+            llm: llm2,
+            config: TranslationSchedulerConfig(commitMinNewWords: 2, commitOnClause: true, finalMode: .refine),
+            translateEnabled: true,
+            publishInterval: .zero
+        )
+        await refineWithoutDraft.handle(
+            .progress(sid: 0, committed: "We ship on", tentative: "", segmentID: 0, startSeconds: 0, endSeconds: 1.5),
+            defaultSpeaker: .remote(label: "S1")
+        )
+        _ = await refineWithoutDraft.waitUntilIdle(timeout: .seconds(2))
+        await refineWithoutDraft.handle(
+            .progress(sid: 0, committed: "We ship on Friday,", tentative: "", segmentID: 0, startSeconds: 0, endSeconds: 2.5),
+            defaultSpeaker: .remote(label: "S1")
+        )
+        _ = await refineWithoutDraft.waitUntilIdle(timeout: .seconds(2))
+
+        let midLLM2 = await llm2.calls
+        let midSnap2 = await refineWithoutDraft.snapshot()
+        XCTAssertEqual(midLLM2.count, 2, ".refine without draftTranslator must still run mid-sentence LLM commits")
+        XCTAssertTrue(midLLM2.allSatisfy(\.partial))
+        XCTAssertEqual(midSnap2.sentences[0].zhCommitted, "我们周五")
+
+        await refineWithoutDraft.handle(
+            .final(sid: 0, text: "We ship on Friday.", segmentID: 0, startSeconds: 0, endSeconds: 3.0),
+            defaultSpeaker: .remote(label: "S1")
+        )
+        _ = await refineWithoutDraft.waitUntilIdle(timeout: .seconds(2))
+        let finalLLM2 = await llm2.calls
+        XCTAssertEqual(finalLLM2.count, 3)
+        XCTAssertTrue(finalLLM2.last?.isFullTranslate == true)
+
+        // 3. `.continue` + `draftTranslator != nil` -> still runs mid-sentence LLM commits and preserves locked prefix!
+        let draft3 = CountingDraft()
+        let llm3 = CountingLLM()
+        let continueWithDraft = TranslationScheduler(
+            draft: draft3,
+            llm: llm3,
+            config: TranslationSchedulerConfig(commitMinNewWords: 2, commitOnClause: true, commitAgreementN: 2, finalMode: .continue),
+            translateEnabled: true,
+            publishInterval: .zero
+        )
+        await continueWithDraft.handle(
+            .progress(sid: 0, committed: "We ship on", tentative: "", segmentID: 0, startSeconds: 0, endSeconds: 1.5),
+            defaultSpeaker: .remote(label: "S1")
+        )
+        _ = await continueWithDraft.waitUntilIdle(timeout: .seconds(2))
+        await continueWithDraft.handle(
+            .progress(sid: 0, committed: "We ship on Friday,", tentative: "", segmentID: 0, startSeconds: 0, endSeconds: 2.5),
+            defaultSpeaker: .remote(label: "S1")
+        )
+        _ = await continueWithDraft.waitUntilIdle(timeout: .seconds(2))
+
+        let midLLM3 = await llm3.calls
+        let midSnap3 = await continueWithDraft.snapshot()
+        XCTAssertEqual(midLLM3.count, 2, ".continue with draftTranslator must still run mid-sentence LLM commits")
+        XCTAssertEqual(midSnap3.sentences[0].zhCommitted, "我们周五")
+
+        await continueWithDraft.handle(
+            .final(sid: 0, text: "We ship on Friday, everyone.", segmentID: 0, startSeconds: 0, endSeconds: 3.5),
+            defaultSpeaker: .remote(label: "S1")
+        )
+        _ = await continueWithDraft.waitUntilIdle(timeout: .seconds(2))
+        let finalLLM3 = await llm3.calls
+        let finalSnap3 = await continueWithDraft.snapshot()
+        XCTAssertEqual(finalLLM3.last?.partial, false)
+        XCTAssertEqual(finalLLM3.last?.prefix, "我们周五", ".continue final must preserve locked prefix")
+        XCTAssertEqual(finalSnap3.sentences[0].zhCommitted, "我们周五完成。")
+    }
+
+    func testAdaptivePreviewCadenceDefaultsAndReducesLongUtteranceDecodes() async {
+        // Verify production defaults for VadChunkedConfig & EngineSettings (Normal vs Power Saving).
+        let defaultCfg = VadChunkedConfig()
+        XCTAssertEqual(defaultCfg.decodeIntervalSeconds, 0.75, accuracy: 0.001)
+        XCTAssertTrue(defaultCfg.adaptiveInterval)
+        XCTAssertEqual(defaultCfg.adaptiveIntervalDivisor, 6)
+
+        let defaults = Phase2Fixture.defaults(self)
+        let settings = EngineSettings(defaults: defaults)
+        XCTAssertEqual(settings.asrDecodeIntervalSeconds, 0.75, accuracy: 0.001)
+        let normalVad = settings.vadChunkedConfig
+        XCTAssertEqual(normalVad.decodeIntervalSeconds, 0.75, accuracy: 0.001)
+        XCTAssertTrue(normalVad.adaptiveInterval)
+        XCTAssertEqual(normalVad.adaptiveIntervalDivisor, 6)
+
+        settings.powerSavingMode = true
+        let powerVad = settings.vadChunkedConfig
+        XCTAssertEqual(powerVad.decodeIntervalSeconds, 1.5, accuracy: 0.001)
+        XCTAssertTrue(powerVad.adaptiveInterval)
+        XCTAssertEqual(powerVad.adaptiveIntervalDivisor, 5)
+
+        // Compare preview decode count across a 15-second continuous utterance:
+        // Fixed 0.5s (~29 decodes) vs Default adaptive 0.75s / (len/6) (<= 14 decodes, >50% reduction)
+        // vs Power Saving adaptive 1.5s / (len/5) (<= 9 decodes).
+        actor AlwaysSpeakingVAD: VADEngine {
+            nonisolated let windowSize = 512
+            func processFrame(_ window: [Float]) async -> Bool { true }
+        }
+        actor PreviewCounterASR: StreamingASRBackend {
+            nonisolated let upgradesSegmentOnFinal = true
+            private(set) var previewSampleCounts: [Int] = []
+            func transcribePreview(samples: [Float]) async -> String {
+                previewSampleCounts.append(samples.count)
+                return "Continuous speech preview words"
+            }
+            func transcribeFinal(samples: [Float], durationSeconds: Double) async -> String {
+                "Continuous speech final."
+            }
+        }
+
+        let fifteenSeconds = [Float](repeating: 0.15, count: 15 * 16_000)
+
+        var fixedCfg = VadChunkedConfig()
+        fixedCfg.decodeIntervalSeconds = 0.5
+        fixedCfg.adaptiveInterval = false
+        fixedCfg.agcEnabled = false
+        fixedCfg.smartTurnEnabled = false
+        fixedCfg.prerollSeconds = 0.0
+        let fixedASR = PreviewCounterASR()
+        let fixedChunked = VadChunkedASR(vad: AlwaysSpeakingVAD(), recognizer: fixedASR, config: fixedCfg)
+        _ = await fixedChunked.accept(samples: fifteenSeconds)
+        let fixedCounts = await fixedASR.previewSampleCounts
+
+        var adaptiveCfg = VadChunkedConfig()
+        adaptiveCfg.agcEnabled = false
+        adaptiveCfg.smartTurnEnabled = false
+        adaptiveCfg.prerollSeconds = 0.0
+        let adaptiveASR = PreviewCounterASR()
+        let adaptiveChunked = VadChunkedASR(vad: AlwaysSpeakingVAD(), recognizer: adaptiveASR, config: adaptiveCfg)
+        _ = await adaptiveChunked.accept(samples: fifteenSeconds)
+        let adaptiveCounts = await adaptiveASR.previewSampleCounts
+
+        var powerCfg = powerVad
+        powerCfg.agcEnabled = false
+        powerCfg.smartTurnEnabled = false
+        powerCfg.prerollSeconds = 0.0
+        let powerASR = PreviewCounterASR()
+        let powerChunked = VadChunkedASR(vad: AlwaysSpeakingVAD(), recognizer: powerASR, config: powerCfg)
+        _ = await powerChunked.accept(samples: fifteenSeconds)
+        let powerCounts = await powerASR.previewSampleCounts
+
+        XCTAssertGreaterThanOrEqual(fixedCounts.count, 25)
+        XCTAssertLessThanOrEqual(adaptiveCounts.count, 14,
+                                 "Default adaptive 0.75s / (len/6) should sharply reduce 15s preview decodes (got \(adaptiveCounts.count))")
+        XCTAssertLessThan(Double(adaptiveCounts.reduce(0, +)), Double(fixedCounts.reduce(0, +)) * 0.45,
+                          "Adaptive cadence should cut total 15s audio-sample decode work by >55%")
+        XCTAssertLessThanOrEqual(adaptiveCounts.first ?? Int.max, 18_000,
+                                 "First preview must remain snappy (~0.75s-1.0s after onset)")
+        XCTAssertLessThan(powerCounts.count, adaptiveCounts.count,
+                          "Power Saving 1.5s / (len/5) must decode even less frequently than Normal mode")
+    }
 }
 
 private actor StatusGate {

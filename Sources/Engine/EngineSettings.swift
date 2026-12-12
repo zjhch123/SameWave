@@ -433,10 +433,15 @@ final class EngineSettings {
 
     var vadChunkedConfig: VadChunkedConfig {
         var config = VadChunkedConfig()
-        config.decodeIntervalSeconds = asrDecodeIntervalSeconds
+        config.decodeIntervalSeconds = powerSavingMode
+            ? max(asrDecodeIntervalSeconds, VadChunkedConfig.powerSavingDecodeIntervalSeconds)
+            : asrDecodeIntervalSeconds
         config.minSilenceSeconds = asrMinSilenceSeconds
         config.smartTurnEnabled = smartTurnEnabled
-        config.adaptiveInterval = powerSavingMode
+        config.adaptiveInterval = true
+        config.adaptiveIntervalDivisor = powerSavingMode
+            ? VadChunkedConfig.powerSavingAdaptiveDivisor
+            : VadChunkedConfig.defaultAdaptiveDivisor
         return config
     }
 

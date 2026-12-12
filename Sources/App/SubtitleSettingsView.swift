@@ -183,11 +183,11 @@ struct SubtitleSettingsView: View {
                     HStack {
                         Text("ASR Refresh Interval")
                         Spacer()
-                        Text(String(format: "%.1fs", settings.asrDecodeIntervalSeconds))
+                        Text(String(format: "%.2fs", settings.asrDecodeIntervalSeconds))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
-                    Slider(value: $settings.asrDecodeIntervalSeconds, in: 0.2...1.5, step: 0.1)
+                    Slider(value: $settings.asrDecodeIntervalSeconds, in: 0.2...1.5, step: 0.05)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {

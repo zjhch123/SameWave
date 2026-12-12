@@ -255,9 +255,10 @@ actor CoalescingJobQueue<Key: Hashable & Sendable, Tag: Equatable & Sendable> {
 }
 
 /// 3-stage live translation scheduler + authoritative subtitle board:
-/// - Stage 1 (Draft): Opus-MT translates full current sentence (latest-wins, skipped once the local translator commits).
+/// - Stage 1 (Draft): Opus-MT translates full current sentence on CPU (latest-wins, skipped once the local translator commits).
 /// - Stage 2 (Commit): Local translation model (`Hy-MT3` via `llama-server`) continues from `zhCommitted` via Assistant Prefill;
-///   character-level `LocalAgreement-2` locks confirmed Chinese characters without rewriting screen text.
+///   character-level `LocalAgreement-2` locks confirmed Chinese characters without rewriting screen text. Active in `.continue`
+///   mode or when no draft translator is available; skipped in `.refine` mode when Opus-MT drafts already render live Chinese.
 /// - Stage 3 (Final): Completes the sentence on closure (`refine` default or `continue` mode).
 ///
 /// Pushes snapshots to the UI at most 10 FPS using a monotonic board version counter.
@@ -553,7 +554,11 @@ actor TranslationScheduler {
             }
         }
 
-        if let llmTranslator, !committed.isEmpty {
+        // In `.refine` mode, finalization always re-translates the full sentence cleanly; when the fast
+        // CPU draft translator already renders live mid-sentence Chinese, skip redundant Stage-2 LLM
+        // commits during speech. Preserve Stage-2 commits in `.continue` mode or without a draft translator.
+        let runMidSentenceCommit = config.finalMode == .continue || draftTranslator == nil
+        if runMidSentenceCommit, let llmTranslator, !committed.isEmpty {
             let words = TextSegmentation.splitWords(committed)
             var shouldCommit = false
             if var st = states[sid] {
@@ -759,8 +764,10 @@ actor TranslationScheduler {
     ) async {
         defer { states.removeValue(forKey: sid) }
         guard !isStopped, sentences[sid] != nil else { return }
-        // Ignore stale Pass-1 job if a newer Pass-2 text has already replaced `srcCommitted`.
+        // Ignore stale Pass-1 job if newer Pass-2 text already replaced `srcCommitted`, or if an
+        // earlier identical final job already completed translation for this exact text.
         guard sentences[sid]?.srcCommitted == text else { return }
+        if !forceRefine && sentences[sid]?.translated == true { return }
         let prefix = forceRefine ? "" : (states[sid]?.zhCommitted ?? sentences[sid]?.zhCommitted ?? "")
         let context = SpokenFragment.suppressesContext(text) ? [] : recentContext(excludingSID: sid)
         let start = ContinuousClock.now

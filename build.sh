@@ -10,6 +10,7 @@ cd "$(dirname "$0")"
 SIGN_ID="Apple Development: Jiahao Zhang (NWJTN3DP9L)"
 BUNDLE_ID="com.plus.samewave"
 ENTITLEMENTS="$(pwd)/Sources/Resources/SameWave.entitlements"
+CONFIGURATION="${CONFIGURATION:-Release}"
 
 echo "▶︎ Ensuring local engine dependencies…"
 ./scripts/build_sherpa_xcframework.sh
@@ -22,14 +23,14 @@ xcodegen generate
 echo "▶︎ Clearing app-target incremental intermediates…"
 rm -rf .build/Build/Intermediates.noindex/SameWave.build
 
-echo "▶︎ Building…"
+echo "▶︎ Building (${CONFIGURATION})…"
 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
 xcodebuild -project SameWave.xcodeproj \
-  -scheme SameWave -configuration Debug \
+  -scheme SameWave -configuration "$CONFIGURATION" \
   -derivedDataPath .build build \
   CODE_SIGNING_ALLOWED=NO
 
-APP=".build/Build/Products/Debug/SameWave.app"
+APP=".build/Build/Products/${CONFIGURATION}/SameWave.app"
 if [ ! -d "$APP" ]; then
   echo "✗ Build failed — app not found."; exit 1
 fi
