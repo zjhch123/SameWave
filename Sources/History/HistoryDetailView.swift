@@ -91,6 +91,7 @@ struct HistoryDetailView: View {
             }
             Spacer()
         }
+        .padding(.bottom, 56)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CaptionsView.bg)
         .accessibilityElement(children: .contain)

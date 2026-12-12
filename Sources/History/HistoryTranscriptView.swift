@@ -31,6 +31,7 @@ final class HistoryTextScrollView: NSScrollView {
     private var textChanged = true
     private var measuredWidth: CGFloat = -1
     private var textHeight: CGFloat = 0
+    private var lastInputText: NSAttributedString?
     private var lastScrolledRange: NSRange?
     private var lastScrollToken: Int = -1
     private var pendingScrollRange: NSRange?
@@ -72,8 +73,15 @@ final class HistoryTextScrollView: NSScrollView {
     }
 
     func setText(_ text: NSAttributedString) {
-        guard !storage.isEqual(to: text) else { return }
+        if let lastInputText, lastInputText.isEqual(to: text) {
+            return
+        }
+        guard !storage.isEqual(to: text) else {
+            lastInputText = text.copy() as? NSAttributedString
+            return
+        }
         let plainTextChanged = storage.string != text.string
+        lastInputText = text.copy() as? NSAttributedString
         storage.setAttributedString(text)
         textChanged = true
         if plainTextChanged {
@@ -113,6 +121,10 @@ final class HistoryTextScrollView: NSScrollView {
         reflectScrolledClipView(contentView)
     }
 
+    private static let verticalInset: CGFloat = 36
+    // Reserve space past the last transcript line so it always scrolls cleanly above EndedMeetingDock.
+    private static let dockBottomClearance: CGFloat = 96
+
     override func layout() {
         super.layout()
         let viewport = contentSize
@@ -120,7 +132,7 @@ final class HistoryTextScrollView: NSScrollView {
         let origin = contentView.bounds.origin
         if textChanged || measuredWidth != viewport.width {
             let inset = max(40, (viewport.width - 800) / 2)
-            transcriptTextView.textContainerInset = NSSize(width: inset, height: 36)
+            transcriptTextView.textContainerInset = NSSize(width: inset, height: Self.verticalInset)
             container.containerSize = NSSize(width: max(1, viewport.width - inset * 2),
                                              height: .greatestFiniteMagnitude)
             textLayout.ensureLayout(for: container)
@@ -128,7 +140,8 @@ final class HistoryTextScrollView: NSScrollView {
             measuredWidth = viewport.width
             textChanged = false
         }
-        let size = NSSize(width: viewport.width, height: max(viewport.height, textHeight + 88))
+        let contentHeight = textHeight + Self.verticalInset + Self.dockBottomClearance
+        let size = NSSize(width: viewport.width, height: max(viewport.height, contentHeight))
         if transcriptTextView.frame.size != size {
             transcriptTextView.setFrameSize(size)
             contentView.scroll(to: NSPoint(x: 0, y: min(origin.y, max(0, size.height - viewport.height))))

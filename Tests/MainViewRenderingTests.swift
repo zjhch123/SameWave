@@ -72,9 +72,9 @@ final class MainViewRenderingTests: XCTestCase {
                     expectedLabels: ["Saved refined transcript.", "Saved analysis stays readable."]
                         + [String(localized: "Original"), String(localized: "Refined")],
                     absentLabels: (enabled ? [] : ["Generate", "Refresh", "Enable AI Services", "Configure AI Services", "生成", "刷新", "启用 AI 服务", "配置 AI 服务"])
-                        + ["Add an insight in Meeting Preparation.", "No content yet.", "⌘N", "⌘,", "⌘K", "⌘⇧G", "⌘Z"],
+                        + ["Add an insight in Meeting Preparation.", "No content yet.", "Latest · v1", "最新 · v1", "⌘N", "⌘,", "⌘K", "⌘⇧G", "⌘Z"],
                     appearance: appearance,
-                    expectedAccessibilityIDs: ["Settings", "stage.setupButton", "stage.exportButton", "stage.findButton",
+                    expectedAccessibilityIDs: ["Settings", "stage.endedDock", "stage.setupButton", "stage.exportButton", "stage.findButton",
                                                "stage.inspectorToggle", "inspector.addInsightButton"] + (enabled ? generationIDs : []),
                     absentAccessibilityIDs: ["sidebar.settingsButton", "inspector.aiSettingsButton", "sidebar.commandPaletteButton"]
                         + (enabled ? [] : generationIDs))
@@ -191,21 +191,21 @@ final class MainViewRenderingTests: XCTestCase {
                 await coordinator.setAudioSource(mode)
                 for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                     let name = "source-switch-\(locale)-\(paused ? "paused" : "draft")-\(mode.rawValue)-\(theme)"
-                    let labels = mode == .both
-                        ? [chinese ? "翻译为中文" : "Translate to Chinese"]
-                        : [mode.localizedLabel]
-                    let transportIDs = paused ? ["meeting.pauseResume", "meeting.end"] : ["meeting.start"]
+                    let labels = [chinese ? "翻译为中文" : "Translate to Chinese"]
+                    let absent = ["Start Recording", "Finish", "开始录制", "结束",
+                                  "System Audio", "Microphone", "Both", "系统音频", "麦克风", "两者"]
+                    let transportIDs = paused ? ["meeting.pauseResume", "meeting.end", "stage.setupButton"] : ["meeting.start"]
                     let dockIDs = ["meeting.translation", "meeting.audioSource"] + transportIDs
                     try await render(MeetingControlDock(coordinator: coordinator).padding(.top, 12),
                         size: NSSize(width: 350, height: 110), name: "\(name)-dock",
                         expectedLabels: labels,
-                        absentLabels: ["Start Recording", "Finish", "开始录制", "结束"],
+                        absentLabels: absent,
                         appearance: NSAppearance(named: appearance),
                         expectedAccessibilityIDs: dockIDs)
                     try await render(MeetingControlDock(coordinator: coordinator).padding(.top, 12),
                         size: NSSize(width: 620, height: 80), name: "\(name)-dock-wide",
                         expectedLabels: labels,
-                        absentLabels: ["Start Recording", "Finish", "开始录制", "结束"],
+                        absentLabels: absent,
                         appearance: NSAppearance(named: appearance),
                         expectedAccessibilityIDs: dockIDs)
                     try await render(FloatingSubtitleView(
@@ -1418,17 +1418,30 @@ final class MainViewRenderingTests: XCTestCase {
         coordinator.uiState.sidebarOpen = true
         defaults.set(true, forKey: "inspectorOpen")
 
-        // (d) Undo Toast visible after optimistic delete (Light)
-        // Drain prior window's asynchronous onDisappear before triggering optimistic delete.
-        await Task.yield()
-        try? await Task.sleep(for: .milliseconds(50))
-        coordinator.requestDelete(emptyEnded)
-        try await dumpAudit(mainView, size: mainSize, filename: "audit-undo-toast-light-\(localeTag).png", appearance: .aqua)
-        coordinator.undoCenter.undo()
+        // (d) Undo Toast visible above EndedMeetingDock after optimistic delete (Light + Dark)
+        // Drain each prior window's asynchronous onDisappear before triggering optimistic delete.
+        for (tag, appName): (String, NSAppearance.Name) in [("light", .aqua), ("dark", .darkAqua)] {
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(50))
+            let tempEnded = MeetingRecord(
+                startedAt: Date().addingTimeInterval(-90),
+                endedAt: Date().addingTimeInterval(-30),
+                translateToChinese: false,
+                lineCount: 0,
+                status: .ended,
+                aiTitle: "Quick Mic Check"
+            )
+            history.context.insert(tempEnded)
+            try history.save()
+            coordinator.requestDelete(tempEnded)
+            try await dumpAudit(mainView, size: mainSize, filename: "audit-undo-toast-\(tag)-\(localeTag).png", appearance: appName)
+            coordinator.undoCenter.commitPending()
+        }
 
-        // (e) Draft & Empty edge states (Light) + Meeting Vocabulary sheet with Undo toast
+        // (e) Draft & Empty edge states (Light + Dark) + Meeting Vocabulary sheet with Undo toast
         await coordinator.loadSession(draft)
         try await dumpAudit(mainView, size: mainSize, filename: "audit-draft-light-\(localeTag).png", appearance: .aqua)
+        try await dumpAudit(mainView, size: mainSize, filename: "audit-draft-dark-\(localeTag).png", appearance: .darkAqua)
 
         let vocabUndoCenter = UndoToastCenter()
         let vocabEditor = VocabularyEditorStore(
@@ -1456,6 +1469,7 @@ final class MainViewRenderingTests: XCTestCase {
 
         await coordinator.openHistory(emptyEnded)
         try await dumpAudit(mainView, size: mainSize, filename: "audit-ended-empty-transcript-light-\(localeTag).png", appearance: .aqua)
+        try await dumpAudit(mainView, size: mainSize, filename: "audit-ended-empty-transcript-dark-\(localeTag).png", appearance: .darkAqua)
 
         let emptyHistory = try Phase2Fixture.history()
         let emptyCoordinator = CaptureCoordinator(speechVocabularySettings: vocabSettings, engineSettings: engineSettings, defaults: defaults)
@@ -1560,19 +1574,26 @@ final class MainViewRenderingTests: XCTestCase {
         try savePNG(host, name: name)
         if validatesAccessibility && (!expectedAccessibilityIDs.isEmpty || !absentAccessibilityIDs.isEmpty) {
             var visited = Set<ObjectIdentifier>()
-            func identifiers(_ value: Any) -> [String] {
+            func elements(_ value: Any) -> [(String, NSRect)] {
                 guard let element = value as? any NSAccessibilityProtocol,
                       visited.insert(ObjectIdentifier(element)).inserted else { return [] }
-                return (element.accessibilityIdentifier().map { [$0] } ?? [])
-                    + (element.accessibilityChildren() ?? []).flatMap { identifiers($0) }
+                let own: [(String, NSRect)] = element.accessibilityIdentifier().map { [($0, element.accessibilityFrame())] } ?? []
+                return own + (element.accessibilityChildren() ?? []).flatMap { elements($0) }
             }
-            let allIDs = identifiers(window) + identifiers(host)
+            let found = elements(window) + elements(host)
+            let allIDs = found.map(\.0)
             let ids = Set(allIDs)
             for id in expectedAccessibilityIDs { XCTAssertTrue(ids.contains(id), "Missing native accessible control \(id) in \(ids)") }
             for id in absentAccessibilityIDs { XCTAssertFalse(ids.contains(id), "Unexpected native accessible control \(id)") }
             if expectedAccessibilityIDs.contains("Settings") {
                 XCTAssertEqual(allIDs.filter { $0 == "Settings" }.count, 1,
                                "Main window must expose exactly one Settings entry")
+                if expectedAccessibilityIDs.contains("stage.inspectorToggle"),
+                   let settingsFrame = found.first(where: { $0.0 == "Settings" })?.1,
+                   let inspectorFrame = found.first(where: { $0.0 == "stage.inspectorToggle" })?.1 {
+                    XCTAssertLessThan(settingsFrame.minX, inspectorFrame.minX,
+                                      "Settings must sit to the left of the far-right inspector toggle ([⚙] [◫])")
+                }
             }
         }
         if !expectedLabels.isEmpty || !absentLabels.isEmpty {

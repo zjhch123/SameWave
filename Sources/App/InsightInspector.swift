@@ -197,6 +197,7 @@ struct InsightInspector: View {
             .padding(.top, 16)
             .padding(.bottom, 20)
         }
+        .scrollEdgeEffectStyle(.none, for: .top)
         .clipped()
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: orderedDefinitions.map(\.id))
     }

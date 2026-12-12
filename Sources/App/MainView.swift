@@ -15,49 +15,34 @@ struct MainView: View {
         )
     }
 
-    private var showsFloatingDock: Bool {
-        coordinator.selectedHistoryRecord == nil && coordinator.workspaceRecord != nil
-    }
-
     var body: some View {
-        ZStack {
-            HStack(spacing: 0) {
-                if coordinator.uiState.sidebarOpen {
-                    MeetingSidebar(coordinator: coordinator, selectedRecord: $coordinator.selectedHistoryRecord)
-                        .frame(width: 248)
-                        .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
-                }
-
-                MeetingStage(
-                    coordinator: coordinator,
-                    sidebarOpen: sidebarOpenBinding,
-                    inspectorOpen: $inspectorOpen,
-                    selectedRecord: $coordinator.selectedHistoryRecord
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                if inspectorOpen {
-                    Color.clear.frame(width: 1)
-                    InsightInspector(coordinator: coordinator)
-                        .frame(width: inspectorWidth)
-                        .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
-                }
-            }
-            .overlay(alignment: .trailing) {
-                if inspectorOpen {
-                    InspectorResizeHandle(width: $inspectorWidth, minWidth: 248, maxWidth: 620)
-                        .offset(x: -inspectorWidth + 6)
-                }
+        HStack(spacing: 0) {
+            if coordinator.uiState.sidebarOpen {
+                MeetingSidebar(coordinator: coordinator, selectedRecord: $coordinator.selectedHistoryRecord)
+                    .frame(width: 248)
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
             }
 
-            // Floating non-blocking Undo Toast anchored safely above the dock when visible.
-            VStack {
-                Spacer()
-                UndoToastView(center: coordinator.undoCenter)
-                    .padding(.bottom, showsFloatingDock ? 84 : 22)
+            MeetingStage(
+                coordinator: coordinator,
+                sidebarOpen: sidebarOpenBinding,
+                inspectorOpen: $inspectorOpen,
+                selectedRecord: $coordinator.selectedHistoryRecord
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if inspectorOpen {
+                Color.clear.frame(width: 1)
+                InsightInspector(coordinator: coordinator)
+                    .frame(width: inspectorWidth)
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             }
-            .allowsHitTesting(coordinator.undoCenter.currentToast != nil)
-            .zIndex(15)
+        }
+        .overlay(alignment: .trailing) {
+            if inspectorOpen {
+                InspectorResizeHandle(width: $inspectorWidth, minWidth: 248, maxWidth: 620)
+                    .offset(x: -inspectorWidth + 6)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SameWaveColors.canvas)

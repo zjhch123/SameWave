@@ -33,6 +33,7 @@ struct InsightResultCard: View {
     private var isInProgress: Bool { isGenerating || isQueued }
     private var isFailed: Bool { if case .failed = state { true } else { false } }
     private var isSummaryConfig: Bool { configuration.id == InsightConfiguration.summary.id }
+    private var shouldShowHistoryFooter: Bool { snapshots.count > 1 || reading.timeline.snapshotID != nil }
 
     var body: some View {
         let selection = selectedSnapshot.map { snapshot in Result { try snapshot.decoded() } }
@@ -57,7 +58,7 @@ struct InsightResultCard: View {
     // MARK: - Summary / Structured Insight Layout
 
     private func sections(selection: Result<InsightSnapshotValue, Error>?) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if selection == nil && unsaved.isEmpty {
                 summaryEmptyOrProgressCard
             } else {
@@ -73,14 +74,14 @@ struct InsightResultCard: View {
                         generateButton
                     }
                     if state != nil || automatic { generationStatus(usesSections: true) }
-                    if selectedSnapshot != nil { historyFooter }
+                    if selectedSnapshot != nil && shouldShowHistoryFooter { historyFooter }
                 }
-                .padding(.bottom, 2)
                 ForEach(unsaved) { value in
                     unsavedBlock(value)
                 }
                 if let selection {
                     savedContent(selection)
+                        .padding(.top, 2)
                 }
             }
         }
@@ -283,8 +284,10 @@ struct InsightResultCard: View {
             }
             if let selection {
                 savedContent(selection)
-                Divider().overlay(SameWaveColors.borderSubtle)
-                historyFooter
+                if shouldShowHistoryFooter {
+                    Divider().overlay(SameWaveColors.borderSubtle)
+                    historyFooter
+                }
             } else if unsaved.isEmpty {
                 if isInProgress {
                     InsightShimmerPlaceholder(lineCount: 3)
@@ -612,13 +615,20 @@ struct InsightResultCard: View {
                         }
                     }
                 } label: {
-                    Text(historyLabel)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(SameWaveColors.secondaryText)
-                        .lineLimit(1)
+                    HStack(spacing: 3) {
+                        Text(historyLabel)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                    .foregroundStyle(SameWaveColors.secondaryText)
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton)
-                .controlSize(.small)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                 .fixedSize()
                 .accessibilityLabel("History for \(configuration.displayTitle)")
                 Spacer(minLength: 0)
