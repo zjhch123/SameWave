@@ -10,7 +10,7 @@ Current source requires:
 - XcodeGen, to regenerate from `project.yml` before validation.
 - The Apple Development signing identity configured in `build.sh` if installing with that script.
 
-The main project has no Swift Package, CocoaPods, or Carthage dependencies. Run commands from the repository root.
+The app uses one Swift Package dependency (`Neywa-Labs/mlx-audio-swift` pinned by revision in `project.yml` for `MLXAudioCore`, `MLXAudioSTT`, and `MLXAudioVAD`) alongside the three local `Vendor/` artifacts. Run commands from the repository root.
 
 ## 2. Prepare local inference artifacts & generate the project
 
@@ -163,12 +163,14 @@ Permissions depend on signing identity. Frequently changing ad-hoc signatures or
 
 | Requirement | Primary entry | Related checks |
 |---|---|---|
-| Local 5-model pipeline | [`LocalSpeechPipeline.swift`](../Sources/Engine/LocalSpeechPipeline.swift) | VAD, Parakeet hotwords, TitaNet, Opus-MT, Qwen, `llama-server` |
+| Local v2 pipeline | [`LocalSpeechPipeline.swift`](../Sources/Engine/LocalSpeechPipeline.swift) | AGC, Silero VAD, Smart Turn v3.2, MLX ASR, TitaNet, Opus-MT, Hy-MT3, `llama-server` |
+| Native Metal ASR & Smart Turn | [`MLXAudioASR.swift`](../Sources/Engine/MLXAudioASR.swift) + [`SmartTurnDetector.swift`](../Sources/Engine/SmartTurnDetector.swift) | `MLXAudioRuntime`, `Qwen3ASRContextBuilder`, `default.metallib` packaging |
 | Native C/C++ inference wrappers | [`SherpaOnnxWrappers.swift`](../Sources/Engine/SherpaOnnxWrappers.swift) + [`OpusMTTranslator.swift`](../Sources/Engine/OpusMTTranslator.swift) | `scripts/build_sherpa_xcframework.sh`, `scripts/build_ctranslate2_xcframework.sh` |
-| `llama-server` & Qwen prefill | [`LlamaServerManager.swift`](../Sources/Engine/LlamaServerManager.swift) + [`QwenIncrementalTranslator.swift`](../Sources/Engine/QwenIncrementalTranslator.swift) | `scripts/fetch_llama_server.sh`, glossary injection, cleanup |
-| 3-stage translation scheduling | [`TranslationScheduler.swift`](../Sources/Engine/TranslationScheduler.swift) | Non-shrinking display, LocalAgreement-2, draft skip, idle drain |
-| Model downloads & manifest | [`ModelManager.swift`](../Sources/Engine/ModelManager.swift) + [`ModelsSettingsView.swift`](../Sources/App/ModelsSettingsView.swift) | Byte sizes, HF/ModelScope probe & failover, `bpe.vocab` |
-| Floating subtitle window | [`FloatingSubtitlePanel.swift`](../Sources/App/FloatingSubtitlePanel.swift) + [`FloatingSubtitleView.swift`](../Sources/App/FloatingSubtitleView.swift) | Stacked/Side-by-Side, click-through `⌘⇧L`, all Spaces |
+| `llama-server` & Hy-MT3 translation | [`LlamaServerManager.swift`](../Sources/Engine/LlamaServerManager.swift) + [`LocalLLMTranslator.swift`](../Sources/Engine/LocalLLMTranslator.swift) | `scripts/fetch_llama_server.sh`, KV cache (`--cache-ram 2048`), echo guard, cleanup |
+| Live Auto-Refine & post-meeting refine | [`LiveRollingRefiner.swift`](../Sources/Insights/LiveRollingRefiner.swift) + [`TranscriptRefiner.swift`](../Sources/Insights/TranscriptRefiner.swift) | Rolling windows, online/local backends, additive persistence, partial-skip refine |
+| 3-stage translation scheduling | [`TranslationScheduler.swift`](../Sources/Engine/TranslationScheduler.swift) | Non-shrinking display, LocalAgreement-2, Pass-2 upgrade, `refine`/`continue`, idle drain |
+| Model downloads & manifest | [`ModelManager.swift`](../Sources/Engine/ModelManager.swift) + [`ModelsSettingsView.swift`](../Sources/App/ModelsSettingsView.swift) | Byte sizes, multi-repo HF/ModelScope probe & failover, RAM tiering |
+| Floating subtitle window | [`FloatingSubtitlePanel.swift`](../Sources/App/FloatingSubtitlePanel.swift) + [`FloatingSubtitleView.swift`](../Sources/App/FloatingSubtitleView.swift) | `sharingType = .none` (#48), Stacked/Side-by-Side, click-through `⌘⇧L`, all Spaces |
 | Domain/lifecycle types | [`MeetingModels.swift`](../Sources/Meeting/MeetingModels.swift) | Multi-speaker `Speaker`, acoustic offsets, `Section` |
 | Capture scope | [`SystemAudioCaptureSCK.swift`](../Sources/Capture/SystemAudioCaptureSCK.swift) | Screen & System Audio Recording permission |
 | Microphone behavior | [`MicrophoneCapture.swift`](../Sources/Capture/MicrophoneCapture.swift) | Device discovery, hot switching, pause/resume |

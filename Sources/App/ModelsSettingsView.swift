@@ -5,11 +5,83 @@ struct ModelsSettingsView: View {
     @Bindable var settings: EngineSettings
     @Bindable var modelManager: ModelManager
     let llamaServerStatus: LlamaServerStatus
+    var isOnlineAIEnabled: Bool = true
+    var onSelectLiveRollingRefinerBackend: ((LiveRollingRefinerBackend) -> Void)?
 
     @State private var showingManualDownload = false
 
+    private var memorySummary: String {
+        let gb = Int((Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0).rounded())
+        let recommended = ASRTier.recommended(powerSaving: settings.powerSavingMode) == .twoPassHighAccuracy
+            ? String(localized: "High Accuracy")
+            : String(localized: "Lightweight")
+        return String(localized: "\(gb) GB unified memory detected · Recommended tier: \(recommended)")
+    }
+
     var body: some View {
         Form {
+            SwiftUI.Section("Engine Tiers") {
+                Text(memorySummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Picker("Speech Recognition", selection: $settings.asrTier) {
+                    ForEach(ASRTier.allCases) { tier in
+                        Text(tier.localizedLabel).tag(tier)
+                    }
+                }
+                .onChange(of: settings.asrTier) { _, _ in modelManager.refreshStatus() }
+
+                if settings.translateToChinese {
+                    Picker("Local Translation", selection: $settings.translationTier) {
+                        ForEach(LocalTranslationTier.allCases) { tier in
+                            Text(tier.localizedLabel).tag(tier)
+                        }
+                    }
+                    .onChange(of: settings.translationTier) { _, _ in modelManager.refreshStatus() }
+
+                    Toggle(isOn: $settings.draftTranslationEnabled) {
+                        Text("Instant Draft Translation (Opus-MT)")
+                        Text("Shows fast sub-30 ms CPU drafts while Hy-MT3 prepares the confirmed translation.")
+                    }
+                    .toggleStyle(.switch)
+                    .onChange(of: settings.draftTranslationEnabled) { _, _ in modelManager.refreshStatus() }
+                }
+
+                Picker("Live Auto-Refine Backend", selection: Binding(
+                    get: { settings.liveRollingRefinerBackend },
+                    set: { newBackend in
+                        if let onSelectLiveRollingRefinerBackend {
+                            onSelectLiveRollingRefinerBackend(newBackend)
+                        } else {
+                            settings.liveRollingRefinerBackend = newBackend
+                            modelManager.refreshStatus()
+                        }
+                    }
+                )) {
+                    ForEach(LiveRollingRefinerBackend.allCases) { backend in
+                        Text(backend.localizedLabel).tag(backend)
+                    }
+                }
+
+                if settings.liveRollingRefinerBackend == .onlineAI && !isOnlineAIEnabled {
+                    Text("Online AI Services is currently off. Enable AI Services in General settings or choose a local refiner model.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                LabeledContent("llama-server Status") {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 7, height: 7)
+                        Text(llamaServerStatus.localizedSummary)
+                            .foregroundStyle(statusColor)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
             SwiftUI.Section("Local Models") {
                 ForEach(modelManager.groupStatuses) { item in
                     let tone: Color = item.isInstalled ? SameWaveColors.success : (item.isRequired ? SameWaveColors.warning : SameWaveColors.tertiaryText)
@@ -35,15 +107,9 @@ struct ModelsSettingsView: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
-                            if let custom = item.customFilename {
-                                Text(custom)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text(ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
+                            Text(ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
                         }
                         Spacer()
                         Text(item.isInstalled ? String(localized: "Ready") : String(localized: "Missing"))
@@ -77,46 +143,13 @@ struct ModelsSettingsView: View {
                     }
                 }
             }
-
-            SwiftUI.Section("Translation Engine") {
-                Toggle(isOn: $settings.draftTranslationEnabled) {
-                    Text("Instant Draft Translation (Opus-MT)")
-                    Text("Shows fast CPU drafts while Qwen prepares the confirmed translation.")
-                }
-                .toggleStyle(.switch)
-                .onChange(of: settings.draftTranslationEnabled) { _, _ in modelManager.refreshStatus() }
-
-                Picker("Commit Model", selection: $settings.commitModelFilename) {
-                    ForEach(modelManager.availableGGUFModels, id: \.self) { filename in
-                        Text(filename).tag(filename)
-                    }
-                }
-                .onChange(of: settings.commitModelFilename) { _, _ in modelManager.refreshStatus() }
-
-                Picker("Final Sentence Mode", selection: $settings.finalTranslationMode) {
-                    ForEach(FinalTranslationMode.allCases) { mode in
-                        Text(mode.localizedLabel).tag(mode)
-                    }
-                }
-
-                LabeledContent("llama-server Status") {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(statusColor)
-                            .frame(width: 7, height: 7)
-                        Text(llamaServerStatus.localizedSummary)
-                            .foregroundStyle(statusColor)
-                            .lineLimit(1)
-                    }
-                }
-            }
         }
         .formStyle(.grouped)
         .onAppear { modelManager.refreshStatus() }
         .sheet(isPresented: $showingManualDownload) {
             ManualModelDownloadSheet(
                 modelsDirectoryURL: settings.modelsDirectoryURL,
-                missingFiles: modelManager.missingDownloadFiles
+                missingFiles: modelManager.groupStatuses.flatMap(\.missingFiles)
             )
         }
     }
@@ -232,24 +265,39 @@ private struct ManualModelDownloadSheet: View {
     let missingFiles: [ModelManifest.FileEntry]
     @Environment(\.dismiss) private var dismiss
 
+    private struct RepoGroup: Identifiable {
+        let hfRepo: String
+        let files: [ModelManifest.FileEntry]
+        var id: String { hfRepo }
+    }
+
+    private var repoGroups: [RepoGroup] {
+        var order: [String] = []
+        var grouped: [String: [ModelManifest.FileEntry]] = [:]
+        for entry in missingFiles {
+            if grouped[entry.hfRepo] == nil {
+                order.append(entry.hfRepo)
+            }
+            grouped[entry.hfRepo, default: []].append(entry)
+        }
+        return order.compactMap { key in
+            guard let files = grouped[key], let first = files.first else { return nil }
+            return RepoGroup(hfRepo: first.hfRepo, files: files)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Manual Model Download")
                 .font(.headline)
 
-            Text("Download the required files from either mirror and place them in the models folder using the same relative paths.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            if !repoGroups.isEmpty {
+                Text("Download the required files from either mirror and place them in the models folder using the same relative paths.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
 
             HStack(spacing: 10) {
-                if let hfURL = URL(string: ModelManifest.huggingFace.browseURL) {
-                    Link("Open Hugging Face", destination: hfURL)
-                        .buttonStyle(.borderedProminent)
-                }
-                if let msURL = URL(string: ModelManifest.modelScope.browseURL) {
-                    Link("Open ModelScope", destination: msURL)
-                        .buttonStyle(.bordered)
-                }
                 Spacer()
                 Button("Reveal Models Folder") {
                     try? FileManager.default.createDirectory(at: modelsDirectoryURL, withIntermediateDirectories: true)
@@ -259,25 +307,51 @@ private struct ManualModelDownloadSheet: View {
 
             Divider()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    let displayList = missingFiles.isEmpty ? ModelManifest.allFiles : missingFiles
-                    ForEach(displayList) { entry in
-                        HStack {
-                            Text(entry.relativePath)
-                                .font(.caption.monospaced())
-                                .textSelection(.enabled)
-                            Spacer()
-                            if entry.expectedBytes > 0 {
-                                Text(ByteCountFormatter.string(fromByteCount: entry.expectedBytes, countStyle: .file))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+            if repoGroups.isEmpty {
+                Label("All models are ready", systemImage: "checkmark.circle.fill")
+                    .font(.callout)
+                    .foregroundStyle(SameWaveColors.success)
+                    .padding(.vertical, 12)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(repoGroups) { group in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    Text(group.hfRepo)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    if let first = group.files.first,
+                                       let hfURL = URL(string: first.browseURL(for: ModelManifest.huggingFace)) {
+                                        Link("Open Hugging Face", destination: hfURL)
+                                            .font(.caption)
+                                    }
+                                    if let first = group.files.first,
+                                       let msURL = URL(string: first.browseURL(for: ModelManifest.modelScope)) {
+                                        Link("Open ModelScope", destination: msURL)
+                                            .font(.caption)
+                                    }
+                                }
+                                ForEach(group.files) { entry in
+                                    HStack {
+                                        Text(entry.relativePath)
+                                            .font(.caption.monospaced())
+                                            .textSelection(.enabled)
+                                        Spacer()
+                                        if entry.expectedBytes > 0 {
+                                            Text(ByteCountFormatter.string(fromByteCount: entry.expectedBytes, countStyle: .file))
+                                                .font(.caption.monospacedDigit())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                .frame(maxHeight: 260)
             }
-            .frame(maxHeight: 240)
 
             HStack {
                 Spacer()

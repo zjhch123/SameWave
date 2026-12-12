@@ -649,7 +649,7 @@ final class MainViewRenderingTests: XCTestCase {
             switch tab {
             case .general: labels = ["General", "App Language", "Follow System", "Done"]
             case .subtitles: labels = ["Subtitles", "Live Preview", "Floating Subtitle Appearance", "Done"]
-            case .models: labels = ["Models", "Local Models", "Manual Download", "Done"]
+            case .models: labels = ["Models", "Engine Tiers", "Local Models", "Done"]
             case .ai: labels = ["Settings", "Services", "Vocabulary", "Test Connection", "Done"]
             case .vocabulary: labels = ["Extract from Markdown", "Choose Markdown", "Add Terms", "Done"]
             case .insights: labels = ["Default Insights", "Add Insight", "Done"]
@@ -817,7 +817,7 @@ final class MainViewRenderingTests: XCTestCase {
         editor.isAddingTerms = true
         editor.manualText = "Paste one phrase per line\nXPay"
         try await render(view, size: NSSize(width: 600, height: 540), name: "unified-vocabulary-manual",
-            expectedLabels: ["Personal Vocabulary", "Saved Vocabulary", "One phrase per line", "Add Terms", "Hide"],
+            expectedLabels: ["Personal Vocabulary", "Saved Vocabulary", "One entry per line", "Add Terms", "Hide"],
             absentLabels: ["Review", "PRIVATE CONTENT NOT SHOWN"])
     }
 
@@ -948,8 +948,8 @@ final class MainViewRenderingTests: XCTestCase {
             editor.isAddingTerms = true
             editor.manualText = "SwiftData\nScreenCaptureKit"
             try await render(view, size: NSSize(width: 600, height: 540), name: "grouped-vocabulary-manual-\(suffix)",
-                expectedLabels: chinese ? ["新增词汇术语", "每行一个术语", "收起", "添加术语", "完成"]
-                    : ["New vocabulary terms", "One phrase per line", "Hide", "Add Terms", "Done"], appearance: appearance)
+                expectedLabels: chinese ? ["新增词汇术语", "每行一条", "收起", "添加术语", "完成"]
+                    : ["New vocabulary terms", "One entry per line", "Hide", "Add Terms", "Done"], appearance: appearance)
             editor.isAddingTerms = false
         }
     }
@@ -1304,6 +1304,15 @@ final class MainViewRenderingTests: XCTestCase {
                 filename: "settings-models-\(tag).png",
                 appearance: appName
             )
+            navigation.vocabularyEditor.isAddingTerms = true
+            navigation.selectedTab = .vocabulary
+            try await dumpAudit(
+                SettingsView().environment(navigation).environment(floating),
+                size: NSSize(width: 600, height: 540),
+                filename: "settings-vocabulary-\(tag).png",
+                appearance: appName
+            )
+            navigation.vocabularyEditor.isAddingTerms = false
         }
 
         // Floating Subtitle Window states (over realistic bright slide & dark backdrop)
@@ -1353,12 +1362,12 @@ final class MainViewRenderingTests: XCTestCase {
         try await dumpAudit(
             FloatingAppearancePopover(settings: engineSettings, translationEnabled: true, onApplyWindowBehavior: {})
                 .background(Color(nsColor: .windowBackgroundColor)),
-            size: NSSize(width: 292, height: 390), filename: "floating-appearance-popover-dark.png", appearance: .darkAqua
+            size: NSSize(width: 292, height: 425), filename: "floating-appearance-popover-dark.png", appearance: .darkAqua
         )
         try await dumpAudit(
             FloatingAppearancePopover(settings: engineSettings, translationEnabled: true, onApplyWindowBehavior: {})
                 .background(Color(nsColor: .windowBackgroundColor)),
-            size: NSSize(width: 292, height: 390), filename: "floating-appearance-popover-light.png", appearance: .aqua
+            size: NSSize(width: 292, height: 425), filename: "floating-appearance-popover-light.png", appearance: .aqua
         )
 
         engineSettings.overlayClickThrough = true

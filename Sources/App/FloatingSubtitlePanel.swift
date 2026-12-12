@@ -50,6 +50,16 @@ final class FloatingSubtitlePanelController {
         removeKeyMonitors()
     }
 
+    func close() {
+        hide()
+        if let panel {
+            panel.setFrameAutosaveName("")
+            panel.contentView = nil
+            panel.close()
+            self.panel = nil
+        }
+    }
+
     func setClickThrough(_ locked: Bool) {
         settings.overlayClickThrough = locked
         applyWindowBehavior()
@@ -59,7 +69,46 @@ final class FloatingSubtitlePanelController {
         setClickThrough(!settings.overlayClickThrough)
     }
 
+    var panelSharingType: NSWindow.SharingType? {
+        panel?.sharingType
+    }
+
+    var panelFrame: NSRect? {
+        panel?.frame
+    }
+
+    var panelFrameAutosaveName: NSWindow.FrameAutosaveName? {
+        panel?.frameAutosaveName
+    }
+
     func applyWindowBehavior() {
+        guard let panel else { return }
+        let desiredSharing: NSWindow.SharingType = settings.overlayHideFromScreenSharing ? .none : .readOnly
+        panel.sharingType = desiredSharing
+        // macOS 26 treats `NSWindow.SharingType.none` as a one-way latch per CGSWindowID:
+        // `.readOnly -> .none` applies in-place, while `.none -> .readOnly` is ignored until
+        // a fresh panel is created. Recreate only when AppKit rejects the transition, preserving
+        // exact frame, autosave name, and visibility so the user never loses window position.
+        if panel.sharingType != desiredSharing {
+            let savedFrame = panel.frame
+            let wasVisible = panel.isVisible
+            // Release the autosave name before closing so AppKit accepts it on the replacement panel.
+            panel.setFrameAutosaveName("")
+            panel.contentView = nil
+            panel.orderOut(nil)
+            panel.close()
+            self.panel = nil
+            createPanel(initialFrame: savedFrame)
+            applyNonSharingWindowBehavior()
+            if wasVisible {
+                self.panel?.orderFrontRegardless()
+            }
+            return
+        }
+        applyNonSharingWindowBehavior()
+    }
+
+    private func applyNonSharingWindowBehavior() {
         guard let panel else { return }
         panel.ignoresMouseEvents = settings.overlayClickThrough
         panel.isMovableByWindowBackground = !settings.overlayClickThrough
@@ -71,9 +120,11 @@ final class FloatingSubtitlePanelController {
         }
     }
 
-    private func createPanel() {
+    private func createPanel(initialFrame: NSRect? = nil) {
         let initialRect: NSRect
-        if let screen = NSScreen.main {
+        if let initialFrame {
+            initialRect = initialFrame
+        } else if let screen = NSScreen.main {
             let visible = screen.visibleFrame
             let width = min(840.0, visible.width - 80)
             let height = 228.0
@@ -98,10 +149,14 @@ final class FloatingSubtitlePanelController {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = settings.overlayOpacity > 0.05
+        panel.sharingType = settings.overlayHideFromScreenSharing ? .none : .readOnly
         panel.hidesOnDeactivate = false
         panel.minSize = NSSize(width: 440, height: 132)
         panel.isReleasedWhenClosed = false
         panel.setFrameAutosaveName("SameWaveFloatingSubtitlesFrame")
+        if let initialFrame {
+            panel.setFrame(initialFrame, display: false)
+        }
 
         let rootView = FloatingSubtitleView(
             coordinator: coordinator,

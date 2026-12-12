@@ -1,6 +1,38 @@
 import Foundation
 import Observation
 
+/// Parsed vocabulary item supporting both verbatim English terms (`IAS`) and optional
+/// preferred target translations (`Store -> storage layer`).
+struct VocabularyEntry: Equatable, Hashable, Sendable {
+    let rawLine: String
+    let term: String
+    let preferredTarget: String?
+
+    /// Target string to emit in translations: `preferredTarget` when specified, otherwise verbatim `term`.
+    var effectiveTarget: String {
+        preferredTarget ?? term
+    }
+
+    static func parse(_ rawLine: String) -> VocabularyEntry? {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let separatorRange = trimmed.range(of: "->") ?? trimmed.range(of: "\u{2192}")
+        guard let separatorRange else {
+            return VocabularyEntry(rawLine: trimmed, term: trimmed, preferredTarget: nil)
+        }
+
+        let lhs = trimmed[..<separatorRange.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        let rhs = trimmed[separatorRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !lhs.isEmpty else { return nil }
+        guard !rhs.isEmpty else {
+            return VocabularyEntry(rawLine: lhs, term: lhs, preferredTarget: nil)
+        }
+        let normalizedLine = "\(lhs) -> \(rhs)"
+        return VocabularyEntry(rawLine: normalizedLine, term: lhs, preferredTarget: rhs)
+    }
+}
+
 @MainActor
 @Observable
 final class SpeechVocabularySettings {
@@ -75,15 +107,28 @@ final class SpeechVocabularySettings {
     nonisolated static func normalized(_ phrases: [String]) -> [String] {
         var seen: Set<String> = []
         return phrases.compactMap { rawPhrase in
-            let phrase = rawPhrase.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !phrase.isEmpty else { return nil }
-            guard seen.insert(identity(phrase)).inserted else { return nil }
-            return phrase
+            guard let entry = VocabularyEntry.parse(rawPhrase) else { return nil }
+            guard seen.insert(identity(entry.term)).inserted else { return nil }
+            return entry.rawLine
         }
     }
 
+    nonisolated static func entries(from phrases: [String]) -> [VocabularyEntry] {
+        var seen: Set<String> = []
+        return phrases.compactMap { rawPhrase in
+            guard let entry = VocabularyEntry.parse(rawPhrase) else { return nil }
+            guard seen.insert(identity(entry.term)).inserted else { return nil }
+            return entry
+        }
+    }
+
+    nonisolated static func canonicalTerms(from phrases: [String]) -> [String] {
+        entries(from: phrases).map(\.term)
+    }
+
     nonisolated static func identity(_ phrase: String) -> String {
-        phrase.trimmed.lowercased(with: Locale(identifier: "en_US_POSIX"))
+        let term = VocabularyEntry.parse(phrase)?.term ?? phrase.trimmed
+        return term.trimmed.lowercased(with: Locale(identifier: "en_US_POSIX"))
     }
 
     nonisolated static func newPhrases(from phrases: [String], excluding existing: [String]) -> [String] {

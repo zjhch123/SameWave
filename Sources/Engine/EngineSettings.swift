@@ -26,15 +26,135 @@ enum AudioSourceMode: String, CaseIterable, Codable, Identifiable, Sendable {
 }
 
 enum FinalTranslationMode: String, CaseIterable, Codable, Identifiable, Sendable {
-    case `continue`
     case refine
+    case `continue`
 
     var id: String { rawValue }
 
     var localizedLabel: String {
         switch self {
-        case .continue: String(localized: "Continue (Keep Confirmed Text)")
-        case .refine: String(localized: "Refine (Re-translate Full Sentence)")
+        case .refine: String(localized: "Higher Accuracy (Smooth Re-Translation at Sentence End)")
+        case .continue: String(localized: "Minimal Movement (Keep Confirmed Prefix)")
+        }
+    }
+}
+
+enum ASRTier: String, CaseIterable, Codable, Identifiable, Sendable {
+    case auto
+    case twoPassHighAccuracy
+    case lightweightSinglePass
+
+    /// Macs with >= 20 GB physical RAM default to Two-Pass High Accuracy; <= 16 GB Macs default to Lightweight.
+    static let highAccuracyMemoryThresholdBytes: UInt64 = 20_000_000_000
+
+    var id: String { rawValue }
+
+    var localizedLabel: String {
+        switch self {
+        case .auto:
+            String(localized: "Auto (Recommended)")
+        case .twoPassHighAccuracy:
+            String(localized: "Two-Pass High Accuracy (Parakeet v3 + Qwen3-ASR 1.7B)")
+        case .lightweightSinglePass:
+            String(localized: "Lightweight Single-Pass (Qwen3-ASR 0.6B)")
+        }
+    }
+
+    static func recommended(
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
+        powerSaving: Bool = false
+    ) -> ASRTier {
+        (physicalMemoryBytes >= highAccuracyMemoryThresholdBytes && !powerSaving)
+            ? .twoPassHighAccuracy
+            : .lightweightSinglePass
+    }
+
+    func resolved(
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
+        powerSaving: Bool = false
+    ) -> ASRTier {
+        switch self {
+        case .auto: Self.recommended(physicalMemoryBytes: physicalMemoryBytes, powerSaving: powerSaving)
+        case .twoPassHighAccuracy, .lightweightSinglePass: self
+        }
+    }
+}
+
+enum LocalTranslationTier: String, CaseIterable, Codable, Identifiable, Sendable {
+    case auto
+    case highAccuracy7B
+    case lightweight1_8B
+
+    static let highAccuracyMemoryThresholdBytes: UInt64 = 20_000_000_000
+
+    var id: String { rawValue }
+
+    var localizedLabel: String {
+        switch self {
+        case .auto:
+            String(localized: "Auto (Recommended)")
+        case .highAccuracy7B:
+            String(localized: "High Accuracy (Hy-MT3-7B)")
+        case .lightweight1_8B:
+            String(localized: "Lightweight (Hy-MT3-1.8B)")
+        }
+    }
+
+    static func recommended(
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
+        powerSaving: Bool = false
+    ) -> LocalTranslationTier {
+        (physicalMemoryBytes >= highAccuracyMemoryThresholdBytes && !powerSaving)
+            ? .highAccuracy7B
+            : .lightweight1_8B
+    }
+
+    func resolved(
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
+        powerSaving: Bool = false
+    ) -> LocalTranslationTier {
+        switch self {
+        case .auto: Self.recommended(physicalMemoryBytes: physicalMemoryBytes, powerSaving: powerSaving)
+        case .highAccuracy7B, .lightweight1_8B: self
+        }
+    }
+
+    func modelFilename(
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
+        powerSaving: Bool = false
+    ) -> String {
+        switch resolved(physicalMemoryBytes: physicalMemoryBytes, powerSaving: powerSaving) {
+        case .highAccuracy7B, .auto: ModelManifest.hyMT3_7BFilename
+        case .lightweight1_8B: ModelManifest.hyMT3_1_8BFilename
+        }
+    }
+}
+
+enum LiveRollingRefinerBackend: String, CaseIterable, Codable, Identifiable, Sendable {
+    case onlineAI
+    case localQwen35_9B
+    case localGemma4_26B
+
+    var id: String { rawValue }
+
+    var isLocal: Bool { self != .onlineAI }
+
+    var modelFilename: String? {
+        switch self {
+        case .onlineAI: nil
+        case .localQwen35_9B: ModelManifest.localRefinerQwen35_9BFilename
+        case .localGemma4_26B: ModelManifest.localRefinerGemma4_26BFilename
+        }
+    }
+
+    var localizedLabel: String {
+        switch self {
+        case .onlineAI:
+            String(localized: "Online AI Service (0 GB Extra Local RAM)")
+        case .localQwen35_9B:
+            String(localized: "Local Qwen3.5-9B (~7 GB RAM, 24 GB+ Mac)")
+        case .localGemma4_26B:
+            String(localized: "Local Gemma-4-26B-A4B (~18 GB RAM, 36 GB+ Mac)")
         }
     }
 }
@@ -145,26 +265,44 @@ final class EngineSettings {
         }
     }
 
+    /// Prosodic end-of-turn detection (Smart Turn v3.2). When off or unavailable, falls back to `asrMinSilenceSeconds`.
+    var smartTurnEnabled: Bool {
+        didSet { defaults.set(smartTurnEnabled, forKey: Keys.smartTurnEnabled) }
+    }
+
     var latencyEventLogEnabled: Bool {
         didSet { defaults.set(latencyEventLogEnabled, forKey: Keys.latencyEventLogEnabled) }
     }
 
-    // MARK: - Models & Translation Engine
+    // MARK: - Models, Translation Engine & Live Rolling Refinement
 
     var modelsDirectoryPath: String {
         didSet { defaults.set(modelsDirectoryPath, forKey: Keys.modelsDirectoryPath) }
+    }
+
+    var asrTier: ASRTier {
+        didSet { defaults.set(asrTier.rawValue, forKey: Keys.asrTier) }
+    }
+
+    var translationTier: LocalTranslationTier {
+        didSet { defaults.set(translationTier.rawValue, forKey: Keys.translationTier) }
     }
 
     var draftTranslationEnabled: Bool {
         didSet { defaults.set(draftTranslationEnabled, forKey: Keys.draftTranslationEnabled) }
     }
 
-    var commitModelFilename: String {
-        didSet { defaults.set(commitModelFilename, forKey: Keys.commitModelFilename) }
-    }
-
     var finalTranslationMode: FinalTranslationMode {
         didSet { defaults.set(finalTranslationMode.rawValue, forKey: Keys.finalTranslationMode) }
+    }
+
+    /// Opt-in live background paragraph refinement on completed windows.
+    var liveRollingRefinementEnabled: Bool {
+        didSet { defaults.set(liveRollingRefinementEnabled, forKey: Keys.liveRollingRefinementEnabled) }
+    }
+
+    var liveRollingRefinerBackend: LiveRollingRefinerBackend {
+        didSet { defaults.set(liveRollingRefinerBackend.rawValue, forKey: Keys.liveRollingRefinerBackend) }
     }
 
     // MARK: - Floating Subtitle Overlay
@@ -213,6 +351,11 @@ final class EngineSettings {
         didSet { defaults.set(overlayAllSpaces, forKey: Keys.overlayAllSpaces) }
     }
 
+    /// Hide the floating subtitle `NSPanel` from screen sharing and recordings (`sharingType = .none`).
+    var overlayHideFromScreenSharing: Bool {
+        didSet { defaults.set(overlayHideFromScreenSharing, forKey: Keys.overlayHideFromScreenSharing) }
+    }
+
     // MARK: - Init
 
     init(defaults: UserDefaults = .standard) {
@@ -234,14 +377,21 @@ final class EngineSettings {
         splitParagraphOnSpeakerChange = defaults.object(forKey: Keys.splitParagraphOnSpeakerChange) as? Bool ?? paragraphDefaults.splitOnSpeaker
         asrDecodeIntervalSeconds = defaults.object(forKey: Keys.asrDecodeIntervalSeconds) as? Double ?? vadDefaults.decodeIntervalSeconds
         asrMinSilenceSeconds = defaults.object(forKey: Keys.asrMinSilenceSeconds) as? Double ?? VadChunkedConfig.defaultMinSilenceSeconds
+        smartTurnEnabled = defaults.object(forKey: Keys.smartTurnEnabled) as? Bool ?? true
         latencyEventLogEnabled = defaults.object(forKey: Keys.latencyEventLogEnabled) as? Bool ?? false
 
         modelsDirectoryPath = defaults.string(forKey: Keys.modelsDirectoryPath)
             ?? Self.defaultModelsDirectoryURL.path
+        asrTier = defaults.string(forKey: Keys.asrTier)
+            .flatMap(ASRTier.init(rawValue:)) ?? .auto
+        translationTier = defaults.string(forKey: Keys.translationTier)
+            .flatMap(LocalTranslationTier.init(rawValue:)) ?? .auto
         draftTranslationEnabled = defaults.object(forKey: Keys.draftTranslationEnabled) as? Bool ?? true
-        commitModelFilename = defaults.string(forKey: Keys.commitModelFilename) ?? ModelManifest.qwenFilename
         finalTranslationMode = defaults.string(forKey: Keys.finalTranslationMode)
-            .flatMap(FinalTranslationMode.init(rawValue:)) ?? .continue
+            .flatMap(FinalTranslationMode.init(rawValue:)) ?? .refine
+        liveRollingRefinementEnabled = defaults.object(forKey: Keys.liveRollingRefinementEnabled) as? Bool ?? false
+        liveRollingRefinerBackend = defaults.string(forKey: Keys.liveRollingRefinerBackend)
+            .flatMap(LiveRollingRefinerBackend.init(rawValue:)) ?? .onlineAI
 
         overlayLayout = defaults.string(forKey: Keys.overlayLayout)
             .flatMap(OverlayLayout.init(rawValue:)) ?? .stacked
@@ -252,6 +402,7 @@ final class EngineSettings {
         overlayShowSpeakerLabels = defaults.object(forKey: Keys.overlayShowSpeakerLabels) as? Bool ?? true
         overlayClickThrough = defaults.object(forKey: Keys.overlayClickThrough) as? Bool ?? false
         overlayAllSpaces = defaults.object(forKey: Keys.overlayAllSpaces) as? Bool ?? true
+        overlayHideFromScreenSharing = defaults.object(forKey: Keys.overlayHideFromScreenSharing) as? Bool ?? true
     }
 
     // MARK: - Derived Configs
@@ -259,6 +410,18 @@ final class EngineSettings {
     /// Single source of truth for whether TitaNet diarization is required/loaded.
     var needsDiarization: Bool {
         audioSource.includesSystemAudio && speakerLabelsEnabled
+    }
+
+    var resolvedASRTier: ASRTier {
+        asrTier.resolved(powerSaving: powerSavingMode)
+    }
+
+    var resolvedTranslationTier: LocalTranslationTier {
+        translationTier.resolved(powerSaving: powerSavingMode)
+    }
+
+    var commitModelFilename: String {
+        translationTier.modelFilename(powerSaving: powerSavingMode)
     }
 
     var modelsDirectoryURL: URL {
@@ -271,6 +434,8 @@ final class EngineSettings {
     var vadChunkedConfig: VadChunkedConfig {
         var config = VadChunkedConfig()
         config.decodeIntervalSeconds = asrDecodeIntervalSeconds
+        config.minSilenceSeconds = asrMinSilenceSeconds
+        config.smartTurnEnabled = smartTurnEnabled
         config.adaptiveInterval = powerSavingMode
         return config
     }
@@ -310,12 +475,16 @@ final class EngineSettings {
         static let splitParagraphOnSpeakerChange = "engine.splitParagraphOnSpeakerChange"
         static let asrDecodeIntervalSeconds = "engine.asrDecodeIntervalSeconds"
         static let asrMinSilenceSeconds = "engine.asrMinSilenceSeconds"
+        static let smartTurnEnabled = "engine.smartTurnEnabled"
         static let latencyEventLogEnabled = "engine.latencyEventLogEnabled"
 
         static let modelsDirectoryPath = "engine.modelsDirectoryPath"
+        static let asrTier = "engine.asrTier"
+        static let translationTier = "engine.translationTier"
         static let draftTranslationEnabled = "engine.draftTranslationEnabled"
-        static let commitModelFilename = "engine.commitModelFilename"
         static let finalTranslationMode = "engine.finalTranslationMode"
+        static let liveRollingRefinementEnabled = "engine.liveRollingRefinementEnabled"
+        static let liveRollingRefinerBackend = "engine.liveRollingRefinerBackend"
 
         static let overlayLayout = "engine.overlay.layout"
         static let overlayShowEnglish = "engine.overlay.showEnglish"
@@ -325,5 +494,6 @@ final class EngineSettings {
         static let overlayShowSpeakerLabels = "engine.overlay.showSpeakerLabels"
         static let overlayClickThrough = "engine.overlay.clickThrough"
         static let overlayAllSpaces = "engine.overlay.allSpaces"
+        static let overlayHideFromScreenSharing = "engine.overlay.hideFromScreenSharing"
     }
 }

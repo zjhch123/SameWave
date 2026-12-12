@@ -91,16 +91,16 @@ struct FloatingSubtitleView: View {
     }
 
     private var visibleParagraphs: [DisplayParagraph] {
+        let preferRefined = coordinator.prefersRefinedInLiveDisplay
         let eligible = coordinator.store.paragraphLayout.paragraphs.compactMap { paragraph -> DisplayParagraph? in
             let sections = paragraph.sectionIDs.compactMap { coordinator.store.section(id: $0) }
             guard !sections.isEmpty else { return nil }
-            let hasEnglish = effectiveShowEnglish && sections.contains { !$0.sourceText.trimmed.isEmpty }
-            let hasChinese = translationEnabled && sections.contains {
-                !$0.committedTarget.trimmed.isEmpty
-                    || !$0.pendingTarget.trimmed.isEmpty
-                    || !$0.targetText.trimmed.isEmpty
-            }
-            guard hasEnglish || hasChinese else { return nil }
+            guard SubtitleParagraphText.hasVisibleContent(
+                sections: sections,
+                showEnglish: effectiveShowEnglish,
+                showChinese: translationEnabled,
+                preferRefined: preferRefined
+            ) else { return nil }
             return DisplayParagraph(paragraph: paragraph, sections: sections)
         }
         if eligible.count <= Self.retainedParagraphs { return eligible }
@@ -247,6 +247,7 @@ struct FloatingSubtitleView: View {
                             translationEnabled: translationEnabled,
                             showEnglish: effectiveShowEnglish,
                             showSpeakerBadges: settings.overlayShowSpeakerLabels,
+                            preferRefined: coordinator.prefersRefinedInLiveDisplay,
                             layout: settings.overlayLayout,
                             chineseFontSize: settings.overlayChineseFontSize,
                             englishFontSize: settings.overlayEnglishFontSize,
@@ -573,6 +574,10 @@ struct FloatingAppearancePopover: View {
 
                 toggleRow(title: String(localized: "Show on All Spaces"), isOn: $settings.overlayAllSpaces)
                     .onChange(of: settings.overlayAllSpaces) { _, _ in onApplyWindowBehavior() }
+
+                toggleRow(title: String(localized: "Hide from Screen Sharing"), isOn: $settings.overlayHideFromScreenSharing)
+                    .onChange(of: settings.overlayHideFromScreenSharing) { _, _ in onApplyWindowBehavior() }
+                    .accessibilityIdentifier("floating.hideFromScreenSharing")
             }
         }
         .padding(16)
@@ -620,6 +625,7 @@ struct FloatingParagraphRow: View {
     let translationEnabled: Bool
     let showEnglish: Bool
     let showSpeakerBadges: Bool
+    var preferRefined: Bool = false
     let layout: OverlayLayout
     let chineseFontSize: Double
     let englishFontSize: Double
@@ -636,6 +642,7 @@ struct FloatingParagraphRow: View {
                 section: section,
                 committedColor: committedColor,
                 tentativeColor: committedColor.opacity(0.55),
+                preferRefined: preferRefined,
                 into: &result,
                 previous: &previous
             )
@@ -652,6 +659,7 @@ struct FloatingParagraphRow: View {
                 section: section,
                 stableColor: stableColor,
                 unstableColor: stableColor.opacity(0.54),
+                preferRefined: preferRefined,
                 into: &result,
                 previous: &previous
             )

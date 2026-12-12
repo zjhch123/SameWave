@@ -280,7 +280,7 @@ private struct VocabularySavedTermsView: View {
                             .accessibilityLabel("New vocabulary terms")
                     } label: {
                         Text("New vocabulary terms")
-                        Text("One phrase per line. Paste several terms at once.")
+                        Text("One entry per line: Term (keep in English) or Term -> Preferred translation.")
                     }
                     if editor.hasInvalidManualInput {
                         Text("Each term must be a single line of 1–100 characters.").font(.caption).foregroundStyle(.red)

@@ -6,13 +6,55 @@ import SwiftUI
 /// inserting a space inside a split English word/acronym/number), while inserting inter-sentence
 /// separators only at sentence boundaries.
 enum SubtitleParagraphText {
+    static func hasVisibleEnglish(section: Section, preferRefined: Bool) -> Bool {
+        if preferRefined, section.contentState == .sealed, let refined = section.refinedSource {
+            return !TranscriptText.singleLine(refined).isEmpty
+        }
+        return !TranscriptText.singleLine(section.committedSourceText).isEmpty
+            || !TranscriptText.singleLine(section.interimSource).isEmpty
+    }
+
+    static func hasVisibleChinese(section: Section, preferRefined: Bool) -> Bool {
+        if preferRefined, section.contentState == .sealed, let refined = section.refinedTarget {
+            return !TranscriptText.singleLine(refined).isEmpty
+        }
+        return !TranscriptText.singleLine(section.committedTarget).isEmpty
+            || !TranscriptText.singleLine(section.pendingTarget).isEmpty
+            || !TranscriptText.singleLine(section.targetText).isEmpty
+    }
+
+    static func hasVisibleContent(
+        sections: [Section],
+        showEnglish: Bool,
+        showChinese: Bool,
+        preferRefined: Bool
+    ) -> Bool {
+        let hasEnglish = showEnglish && sections.contains {
+            hasVisibleEnglish(section: $0, preferRefined: preferRefined)
+        }
+        let hasChinese = showChinese && sections.contains {
+            hasVisibleChinese(section: $0, preferRefined: preferRefined)
+        }
+        return hasEnglish || hasChinese
+    }
+
     static func appendEnglish(
         section: Section,
         committedColor: Color,
         tentativeColor: Color,
+        preferRefined: Bool = false,
         into result: inout AttributedString,
         previous: inout String
     ) {
+        if preferRefined, section.contentState == .sealed, let refined = section.refinedSource {
+            let clean = TranscriptText.singleLine(refined)
+            guard !clean.isEmpty else { return }
+            var span = AttributedString(TranscriptText.separator(between: previous, and: clean) + clean)
+            span.foregroundColor = committedColor
+            result.append(span)
+            previous = clean
+            return
+        }
         let committed = TranscriptText.singleLine(section.committedSourceText)
         let tentative = TranscriptText.singleLine(section.interimSource)
         if !committed.isEmpty {
@@ -33,9 +75,19 @@ enum SubtitleParagraphText {
         section: Section,
         stableColor: Color,
         unstableColor: Color,
+        preferRefined: Bool = false,
         into result: inout AttributedString,
         previous: inout String
     ) {
+        if preferRefined, section.contentState == .sealed, let refined = section.refinedTarget {
+            let clean = TranscriptText.singleLine(refined)
+            guard !clean.isEmpty else { return }
+            var span = AttributedString(TranscriptText.separator(between: previous, and: clean) + clean)
+            span.foregroundColor = stableColor
+            result.append(span)
+            previous = clean
+            return
+        }
         let rawStable = section.committedTarget.isEmpty && section.pendingTarget.isEmpty
             ? TranscriptText.singleLine(section.targetText)
             : TranscriptText.stripNewlines(section.committedTarget)

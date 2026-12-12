@@ -5,10 +5,28 @@ struct GlossaryMatch: Equatable, Sendable {
     let range: Range<String.Index>
     let matchedText: String
     let canonicalTerm: String
+    let preferredTarget: String?
+
+    init(
+        range: Range<String.Index>,
+        matchedText: String,
+        canonicalTerm: String,
+        preferredTarget: String? = nil
+    ) {
+        self.range = range
+        self.matchedText = matchedText
+        self.canonicalTerm = canonicalTerm
+        self.preferredTarget = preferredTarget
+    }
+
+    /// Translation replacement: explicit user target mapping if configured, otherwise verbatim `canonicalTerm`.
+    var replacementTarget: String {
+        preferredTarget ?? canonicalTerm
+    }
 }
 
 /// Shared deterministic glossary matcher used by both `OpusMTTranslator` (draft placeholder
-/// protection) and `QwenIncrementalTranslator` (inline term canonicalization + prompt rules).
+/// protection) and `LocalLLMTranslator` (terminology matching).
 ///
 /// Design invariants:
 /// - Longest non-overlapping span wins (e.g., `"M365 Copilot"` subsumes `"Copilot"`).
@@ -33,8 +51,8 @@ enum GlossaryMatcher {
         vocabulary: [String],
         maxTerms: Int = defaultMaxTerms
     ) -> [GlossaryMatch] {
-        let normalized = SpeechVocabularySettings.normalized(vocabulary)
-        return matches(in: source, normalizedTerms: normalized, maxTerms: maxTerms)
+        let entries = SpeechVocabularySettings.entries(from: vocabulary)
+        return matches(in: source, entries: entries, maxTerms: maxTerms)
     }
 
     static func matches(
@@ -42,7 +60,16 @@ enum GlossaryMatcher {
         normalizedTerms terms: [String],
         maxTerms: Int = defaultMaxTerms
     ) -> [GlossaryMatch] {
-        guard !terms.isEmpty, !source.isEmpty else { return [] }
+        let entries = SpeechVocabularySettings.entries(from: terms)
+        return matches(in: source, entries: entries, maxTerms: maxTerms)
+    }
+
+    static func matches(
+        in source: String,
+        entries: [VocabularyEntry],
+        maxTerms: Int = defaultMaxTerms
+    ) -> [GlossaryMatch] {
+        guard !entries.isEmpty, !source.isEmpty else { return [] }
         let tokens = wordTokens(in: source)
         guard !tokens.isEmpty else { return [] }
         let sourceLower = source.lowercased()
@@ -52,6 +79,7 @@ enum GlossaryMatcher {
             let charLength: Int
             let termIndex: Int
             let canonicalTerm: String
+            let preferredTarget: String?
         }
 
         // Precompute adjacent 2...4 word n-gram joins (whitespace or single hyphen gap).
@@ -112,7 +140,9 @@ enum GlossaryMatcher {
 
         var candidates: [Candidate] = []
 
-        for (termIndex, term) in terms.enumerated() {
+        for (termIndex, entry) in entries.enumerated() {
+            let term = entry.term
+            let preferredTarget = entry.preferredTarget
             let shortAllCaps = isShortAllCapsAcronym(term)
             let termLower = term.lowercased()
 
@@ -123,7 +153,8 @@ enum GlossaryMatcher {
                         range: range,
                         charLength: source.distance(from: range.lowerBound, to: range.upperBound),
                         termIndex: termIndex,
-                        canonicalTerm: term
+                        canonicalTerm: term,
+                        preferredTarget: preferredTarget
                     ))
                 }
                 // 1b. Acronym containing digits (e.g., "1JS") matches case-insensitively.
@@ -134,7 +165,8 @@ enum GlossaryMatcher {
                                 range: mapped,
                                 charLength: source.distance(from: mapped.lowerBound, to: mapped.upperBound),
                                 termIndex: termIndex,
-                                canonicalTerm: term
+                                canonicalTerm: term,
+                                preferredTarget: preferredTarget
                             ))
                         }
                     }
@@ -146,7 +178,8 @@ enum GlossaryMatcher {
                             range: token.start..<token.end,
                             charLength: token.original.count,
                             termIndex: termIndex,
-                            canonicalTerm: term
+                            canonicalTerm: term,
+                            preferredTarget: preferredTarget
                         ))
                     }
                 }
@@ -156,7 +189,8 @@ enum GlossaryMatcher {
                         range: span.range,
                         charLength: source.distance(from: span.range.lowerBound, to: span.range.upperBound),
                         termIndex: termIndex,
-                        canonicalTerm: term
+                        canonicalTerm: term,
+                        preferredTarget: preferredTarget
                     ))
                 }
             } else {
@@ -168,7 +202,8 @@ enum GlossaryMatcher {
                                 range: mapped,
                                 charLength: source.distance(from: mapped.lowerBound, to: mapped.upperBound),
                                 termIndex: termIndex,
-                                canonicalTerm: term
+                                canonicalTerm: term,
+                                preferredTarget: preferredTarget
                             ))
                         }
                     }
@@ -193,7 +228,8 @@ enum GlossaryMatcher {
                             range: join.range,
                             charLength: source.distance(from: join.range.lowerBound, to: join.range.upperBound),
                             termIndex: termIndex,
-                            canonicalTerm: term
+                            canonicalTerm: term,
+                            preferredTarget: preferredTarget
                         ))
                     }
                 }
@@ -222,7 +258,8 @@ enum GlossaryMatcher {
             selected.append(GlossaryMatch(
                 range: candidate.range,
                 matchedText: String(source[candidate.range]),
-                canonicalTerm: candidate.canonicalTerm
+                canonicalTerm: candidate.canonicalTerm,
+                preferredTarget: candidate.preferredTarget
             ))
         }
 

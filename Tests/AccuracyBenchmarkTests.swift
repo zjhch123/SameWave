@@ -5,34 +5,68 @@ import XCTest
 
 // MARK: - Timing Wrappers (Production Protocol Boundaries)
 
-private actor TimedASRRecognizer: OfflineASRRecognizer {
-    private let base: ParakeetRecognizer
+private actor TimedASRBackend: StreamingASRBackend {
+    nonisolated let upgradesSegmentOnFinal: Bool
+    private let base: MLXStreamingASRBackend
     private var totalSeconds: Double = 0
-    private var callCount: Int = 0
+    private var previewMs: [Double] = []
+    private var finalMs: [Double] = []
 
-    init(_ base: ParakeetRecognizer) {
+    init(_ base: MLXStreamingASRBackend) {
         self.base = base
+        self.upgradesSegmentOnFinal = base.upgradesSegmentOnFinal
     }
 
     func resetMetrics() {
         totalSeconds = 0
-        callCount = 0
+        previewMs.removeAll(keepingCapacity: true)
+        finalMs.removeAll(keepingCapacity: true)
     }
 
-    func metrics() -> (totalSeconds: Double, callCount: Int) {
-        (totalSeconds, callCount)
+    func metrics() -> (totalSeconds: Double, callCount: Int, previewMs: [Double], finalMs: [Double]) {
+        (totalSeconds, previewMs.count + finalMs.count, previewMs, finalMs)
     }
 
-    func updateHotwords(_ phrases: [String]) async {
-        await base.updateHotwords(phrases)
-    }
-
-    func transcribe(samples: [Float]) async -> String {
+    func transcribePreview(samples: [Float]) async -> String {
         let start = ContinuousClock.now
-        let text = await base.transcribe(samples: samples)
-        totalSeconds += start.duration(to: .now).secondsDouble
-        callCount += 1
+        let text = await base.transcribePreview(samples: samples)
+        let dur = start.duration(to: .now)
+        totalSeconds += dur.secondsDouble
+        previewMs.append(dur.millisecondsDouble)
         return text
+    }
+
+    func transcribeFinal(samples: [Float], durationSeconds: Double) async -> String {
+        let start = ContinuousClock.now
+        let text = await base.transcribeFinal(samples: samples, durationSeconds: durationSeconds)
+        let dur = start.duration(to: .now)
+        totalSeconds += dur.secondsDouble
+        finalMs.append(dur.millisecondsDouble)
+        return text
+    }
+}
+
+private actor TimedTurnDetector: TurnEndDetector {
+    private let base: MLXSmartTurnDetector
+    private var latenciesMs: [Double] = []
+
+    init(_ base: MLXSmartTurnDetector) {
+        self.base = base
+    }
+
+    func resetMetrics() {
+        latenciesMs.removeAll(keepingCapacity: true)
+    }
+
+    func takeLatenciesMs() -> [Double] {
+        latenciesMs
+    }
+
+    func predictTurnComplete(samples: [Float]) async -> Float {
+        let start = ContinuousClock.now
+        let prob = await base.predictTurnComplete(samples: samples)
+        latenciesMs.append(start.duration(to: .now).millisecondsDouble)
+        return prob
     }
 }
 
@@ -89,12 +123,12 @@ private actor TimedDraftTranslator: DraftTranslatorProtocol {
 }
 
 private actor TimedIncrementalTranslator: IncrementalTranslatorProtocol {
-    private let base: QwenIncrementalTranslator
+    private let base: LocalLLMTranslator
     private var allMs: [Double] = []
     private var commitMs: [Double] = []
     private var finalMs: [Double] = []
 
-    init(_ base: QwenIncrementalTranslator) {
+    init(_ base: LocalLLMTranslator) {
         self.base = base
     }
 
@@ -110,6 +144,10 @@ private actor TimedIncrementalTranslator: IncrementalTranslatorProtocol {
 
     func updateVocabulary(_ phrases: [String]) {
         base.updateVocabulary(phrases)
+    }
+
+    func updateTopic(_ topic: String?) {
+        base.updateTopic(topic)
     }
 
     func translate(_ text: String, context: [TranslationContextPair]) async throws -> String {
@@ -172,7 +210,11 @@ private struct BenchmarkReport: Encodable {
 private struct BenchmarkConfigSnapshot: Encodable {
     let eval_dir: String
     let models_dir: String
-    let parakeet_dir: String
+    let asr_tier: String
+    let parakeet_dir: String?
+    let qwen_asr_dir: String
+    let smart_turn_enabled: Bool
+    let agc_enabled: Bool
     let silero_vad: String
     let titanet: String
     let opus_mt_dir: String
@@ -181,7 +223,6 @@ private struct BenchmarkConfigSnapshot: Encodable {
     let vad_threshold: Float
     let decode_interval_seconds: Double
     let max_segment_seconds: Double
-    let hotwords_score: Float
     let power_saving: Bool
     let disable_vocab: Bool
     let diarization_enabled: Bool
@@ -189,12 +230,16 @@ private struct BenchmarkConfigSnapshot: Encodable {
     let draft_translation_enabled: Bool
     let final_mode: String
     let new_speaker_threshold: Float
+    let update_speaker_threshold: Float
     let max_speakers: Int
     let paragraph_pause_seconds: Double
     let split_paragraph_on_speaker: Bool
 }
 
 private struct BenchmarkLatencies: Encodable {
+    let asr_preview_ms: [Double]
+    let asr_final_ms: [Double]
+    let smart_turn_ms: [Double]
     let opus_ms: [Double]
     let qwen_ms: [Double]
     let qwen_commit_ms: [Double]
@@ -428,8 +473,8 @@ final class AccuracyBenchmarkTests: XCTestCase {
             : manifest.clips.filter { clipFilter!.contains($0.id) }
         XCTAssertFalse(selectedClips.isEmpty, "No benchmark clips matched SAMEWAVE_EVAL_CLIP_FILTER.")
 
-        // Canonical production defaults, overridable via env vars for A/B experiments.
-        let runLabel = env["SAMEWAVE_EVAL_RUN_LABEL"] ?? "baseline-v0"
+        // Canonical v2 production defaults (Two-Pass High Accuracy + Hy-MT3-7B), overridable via env vars.
+        let runLabel = env["SAMEWAVE_EVAL_RUN_LABEL"] ?? "prod-v2"
         let outputURL: URL = {
             if let explicit = env["SAMEWAVE_EVAL_OUTPUT"], !explicit.isEmpty {
                 return URL(fileURLWithPath: (explicit as NSString).expandingTildeInPath)
@@ -444,6 +489,9 @@ final class AccuracyBenchmarkTests: XCTestCase {
             return EngineSettings.defaultModelsDirectoryURL
         }()
 
+        let asrTier: ASRTier = env["SAMEWAVE_EVAL_ASR_TIER"]?.lowercased() == "lightweight"
+            ? .lightweightSinglePass
+            : .twoPassHighAccuracy
         let minSilenceSeconds = env["SAMEWAVE_EVAL_MIN_SILENCE"].flatMap(Double.init)
             ?? VadChunkedConfig.defaultMinSilenceSeconds
         let vadThreshold = env["SAMEWAVE_EVAL_VAD_THRESHOLD"].flatMap(Float.init) ?? 0.5
@@ -451,45 +499,54 @@ final class AccuracyBenchmarkTests: XCTestCase {
             ?? VadChunkedConfig().decodeIntervalSeconds
         let maxSegmentSeconds = env["SAMEWAVE_EVAL_MAX_SEGMENT"].flatMap(Double.init)
             ?? VadChunkedConfig().maxSegmentSeconds
-        let hotwordsScore = env["SAMEWAVE_EVAL_HOTWORDS_SCORE"].flatMap(Float.init) ?? 2.5
+        let smartTurnEnabled = !Self.parseBool(env["SAMEWAVE_EVAL_DISABLE_SMART_TURN"], default: false)
+        let agcEnabled = !Self.parseBool(env["SAMEWAVE_EVAL_DISABLE_AGC"], default: false)
         let powerSaving = Self.parseBool(env["SAMEWAVE_EVAL_POWER_SAVING"], default: false)
         let disableVocab = Self.parseBool(env["SAMEWAVE_EVAL_DISABLE_VOCAB"], default: false)
         let diarizationEnabled = !Self.parseBool(env["SAMEWAVE_EVAL_DISABLE_DIARIZATION"], default: false)
         let translationEnabled = !Self.parseBool(env["SAMEWAVE_EVAL_DISABLE_TRANSLATION"], default: false)
         let draftTranslationEnabled = translationEnabled && !Self.parseBool(env["SAMEWAVE_EVAL_DISABLE_DRAFT"], default: false)
-        let finalMode: FinalTranslationMode = env["SAMEWAVE_EVAL_FINAL_MODE"] == "refine" ? .refine : .continue
+        let finalMode: FinalTranslationMode = env["SAMEWAVE_EVAL_FINAL_MODE"] == "continue" ? .continue : .refine
 
         let vadURL = modelsDirURL.appending(path: ModelManifest.sileroVADFilename)
-        let parakeetFiles = ParakeetRecognizer.ModelFiles(
-            encoder: modelsDirURL.appending(path: ModelManifest.parakeetEncoderRelativePath),
-            decoder: modelsDirURL.appending(path: ModelManifest.parakeetDecoderRelativePath),
-            joiner: modelsDirURL.appending(path: ModelManifest.parakeetJoinerRelativePath),
-            tokens: modelsDirURL.appending(path: ModelManifest.parakeetTokensRelativePath)
-        )
+        let smartTurnDir = modelsDirURL.appending(path: ModelManifest.smartTurnDir)
+        let parakeetDir = modelsDirURL.appending(path: ModelManifest.parakeetV3Dir)
+        let qwenASRDirName = asrTier == .twoPassHighAccuracy
+            ? ModelManifest.qwen3ASR1_7BDir
+            : ModelManifest.qwen3ASR0_6BDir
+        let qwenASRDir = modelsDirURL.appending(path: qwenASRDirName)
         let titanetURL = modelsDirURL.appending(path: ModelManifest.titanetFilename)
         let opusDir = modelsDirURL.appending(path: ModelManifest.opusMTDir)
-        let qwenFilename = env["SAMEWAVE_EVAL_QWEN_MODEL"] ?? ModelManifest.qwenFilename
-        let qwenURL = modelsDirURL.appending(path: qwenFilename)
+        let mtFilename = env["SAMEWAVE_EVAL_MT_MODEL"]
+            ?? env["SAMEWAVE_EVAL_QWEN_MODEL"]
+            ?? (asrTier == .lightweightSinglePass ? ModelManifest.hyMT3_1_8BFilename : ModelManifest.hyMT3_7BFilename)
+        let mtModelURL = modelsDirURL.appending(path: mtFilename)
 
-        var requiredPaths: [URL] = [
-            vadURL, parakeetFiles.encoder, parakeetFiles.decoder, parakeetFiles.joiner, parakeetFiles.tokens
-        ]
+        var requiredPaths: [URL] = [vadURL, qwenASRDir.appending(path: "model.safetensors")]
+        if asrTier == .twoPassHighAccuracy { requiredPaths.append(parakeetDir.appending(path: "model.safetensors")) }
+        if smartTurnEnabled { requiredPaths.append(smartTurnDir.appending(path: "model.safetensors")) }
         if diarizationEnabled { requiredPaths.append(titanetURL) }
-        if translationEnabled { requiredPaths.append(qwenURL) }
+        if translationEnabled { requiredPaths.append(mtModelURL) }
         if draftTranslationEnabled { requiredPaths.append(opusDir.appending(path: "model.bin")) }
         for url in requiredPaths {
             XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "Missing model artifact: \(url.path)")
         }
 
-        // Load shared models once across all clips.
-        let parakeet = try ParakeetRecognizer(
-            files: parakeetFiles,
-            hotwords: [],
-            hotwordsScore: hotwordsScore,
-            numThreads: 2,
+        // Load shared v2 production models once across all clips.
+        let mlxRuntime = MLXAudioRuntime(powerSaving: powerSaving)
+        try await mlxRuntime.load(.init(
+            resolvedTier: asrTier,
+            parakeetDirectoryURL: asrTier == .twoPassHighAccuracy ? parakeetDir : nil,
+            qwenASRDirectoryURL: qwenASRDir,
+            smartTurnDirectoryURL: smartTurnEnabled ? smartTurnDir : nil,
+            vocabulary: [],
+            meetingTopic: nil,
             powerSaving: powerSaving
-        )
-        let timedParakeet = TimedASRRecognizer(parakeet)
+        ))
+        let timedASR = TimedASRBackend(MLXStreamingASRBackend(runtime: mlxRuntime, upgradesSegmentOnFinal: true))
+        let timedTurnDetector: TimedTurnDetector? = await mlxRuntime.hasSmartTurn
+            ? TimedTurnDetector(MLXSmartTurnDetector(runtime: mlxRuntime))
+            : nil
 
         let timedTitaNet: TimedSpeakerEmbedder? = diarizationEnabled
             ? TimedSpeakerEmbedder(try TitaNetEmbedder(modelURL: titanetURL, numThreads: 2, powerSaving: powerSaving))
@@ -507,32 +564,50 @@ final class AccuracyBenchmarkTests: XCTestCase {
             : nil
 
         let llamaManager = LlamaServerManager()
-        var timedQwen: TimedIncrementalTranslator?
+        var timedMT: TimedIncrementalTranslator?
         var llamaPID: pid_t?
 
         defer {
             llamaManager.terminateImmediately()
         }
 
+        let clipTopics: [String: String] = [
+            "acl6060_semantic_parsing": "Technical NLP talk on online semantic parsing.",
+            "acl6060_sparsifying_transformers": "Technical NLP talk on sparsifying transformers.",
+            "edacc_mandarin_zoom": "Conversational English dialogue between two speakers.",
+            "edacc_indian_zoom": "Conversational English dialogue between two speakers.",
+            "edacc_korean_zoom": "Conversational English dialogue between two speakers.",
+            "ami_is1009a_meeting": "Multi-speaker English product design meeting.",
+        ]
+
         do {
             if translationEnabled {
                 let port = try await llamaManager.start(config: .init(
-                    modelURL: qwenURL,
+                    modelURL: mtModelURL,
                     nGPULayers: 99,
                     contextSize: 4096,
-                    threads: 2,
-                    promptCache: false,
+                    threads: 4,
+                    promptCache: true,
+                    cacheRAMMiB: 2048,
                     startupTimeoutSeconds: 120
                 ))
                 llamaPID = MemoryProbe.findLlamaServerPID(port: port)
-                let client = LlamaCompletionClient(port: port, cachePrompt: false)
-                let qwen = QwenIncrementalTranslator(backend: client, compact: powerSaving, vocabulary: [])
-                timedQwen = TimedIncrementalTranslator(qwen)
+                let client = LlamaTranslationClient(port: port, cachePrompt: true)
+                let translator = LocalLLMTranslator(
+                    backend: client,
+                    family: LocalLLMFamily.detect(fromModelFilename: mtFilename),
+                    vocabulary: [],
+                    meetingTopic: nil
+                )
+                timedMT = TimedIncrementalTranslator(translator)
             }
 
             var vadConfig = VadChunkedConfig()
             vadConfig.decodeIntervalSeconds = decodeIntervalSeconds
             vadConfig.maxSegmentSeconds = maxSegmentSeconds
+            vadConfig.minSilenceSeconds = minSilenceSeconds
+            vadConfig.smartTurnEnabled = smartTurnEnabled
+            vadConfig.agcEnabled = agcEnabled
             vadConfig.adaptiveInterval = powerSaving
 
             let speakerConfig = SpeakerTrackerConfig()
@@ -552,24 +627,28 @@ final class AccuracyBenchmarkTests: XCTestCase {
                 XCTAssertGreaterThan(audioDurationSec, 1.0, "Clip too short: \(clip.id)")
 
                 let activeVocab = disableVocab ? [] : clip.vocabulary
-                await timedParakeet.resetMetrics()
-                await timedParakeet.updateHotwords(activeVocab)
+                let topic = clipTopics[clip.id]
+                await mlxRuntime.resetRollingContext()
+                await mlxRuntime.updateVocabulary(activeVocab)
+                await mlxRuntime.updateTopic(topic)
+                await timedASR.resetMetrics()
+                await timedTurnDetector?.resetMetrics()
                 await timedTitaNet?.resetMetrics()
                 await timedOpus?.resetMetrics()
                 await timedOpus?.updateVocabulary(activeVocab)
-                await timedQwen?.resetMetrics()
-                await timedQwen?.updateVocabulary(activeVocab)
+                await timedMT?.resetMetrics()
+                await timedMT?.updateVocabulary(activeVocab)
+                await timedMT?.updateTopic(topic)
 
                 let vad = try SileroVADEngine(
                     modelURL: vadURL,
                     threshold: vadThreshold,
-                    minSilenceSeconds: minSilenceSeconds,
                     powerSaving: powerSaving
                 )
                 let diarizer = timedTitaNet.map { SpeakerDiarizer(embedder: $0, config: speakerConfig) }
                 let scheduler = TranslationScheduler(
                     draft: timedOpus,
-                    llm: timedQwen,
+                    llm: timedMT,
                     config: schedulerConfig,
                     translateEnabled: translationEnabled,
                     publishInterval: .zero,
@@ -581,7 +660,8 @@ final class AccuracyBenchmarkTests: XCTestCase {
                     defaultSpeaker: .remote,
                     captureClock: captureClock,
                     vad: vad,
-                    recognizer: timedParakeet,
+                    recognizer: timedASR,
+                    turnDetector: timedTurnDetector,
                     vadConfig: vadConfig,
                     segmentIDAllocator: SentenceIDAllocator(),
                     idAllocator: SentenceIDAllocator(),
@@ -619,10 +699,8 @@ final class AccuracyBenchmarkTests: XCTestCase {
                     }
                 }
 
-                // Flush VAD/ASR and await all TitaNet diarization jobs.
                 await processor.flush()
 
-                // Drain every pending Qwen final translation without artificial 5 s truncation.
                 let drainTimeoutSec = max(120.0, audioDurationSec * 2.0)
                 let drained = await scheduler.waitUntilIdle(timeout: .seconds(drainTimeoutSec))
                 if !drained {
@@ -669,18 +747,19 @@ final class AccuracyBenchmarkTests: XCTestCase {
                     )
                 }
 
-                let asrStats = await timedParakeet.metrics()
+                let asrStats = await timedASR.metrics()
+                let smartTurnMs = await timedTurnDetector?.takeLatenciesMs() ?? []
                 let opusMs = await timedOpus?.takeLatenciesMs() ?? []
-                let qwenStats: (allMs: [Double], commitMs: [Double], finalMs: [Double]) =
-                    await timedQwen?.takeLatencies() ?? (allMs: [], commitMs: [], finalMs: [])
+                let mtStats: (allMs: [Double], commitMs: [Double], finalMs: [Double]) =
+                    await timedMT?.takeLatencies() ?? (allMs: [], commitMs: [], finalMs: [])
                 let titanetMs = await timedTitaNet?.takeLatenciesMs() ?? []
                 let asrRTF = audioDurationSec > 0 ? asrStats.totalSeconds / audioDurationSec : 0
 
                 print(
                     String(
-                        format: "[benchmark] %@ (%.1fs): sections=%d paragraphs=%d asr_rtf=%.3f wall=%.1fs peak_rss=%.0fMB drained=%@",
+                        format: "[benchmark] %@ (%.1fs): sections=%d paragraphs=%d asr_rtf=%.3f st_calls=%d wall=%.1fs peak_rss=%.0fMB drained=%@",
                         clip.id, audioDurationSec, sectionOutputs.count, paragraphItems.count,
-                        asrRTF, totalWallSec, peakTotalMB, drained ? "true" : "false"
+                        asrRTF, smartTurnMs.count, totalWallSec, peakTotalMB, drained ? "true" : "false"
                     )
                 )
 
@@ -699,10 +778,13 @@ final class AccuracyBenchmarkTests: XCTestCase {
                     translations_drained: drained,
                     vocabulary_applied: activeVocab,
                     latencies: BenchmarkLatencies(
+                        asr_preview_ms: asrStats.previewMs.map { Self.round2($0) },
+                        asr_final_ms: asrStats.finalMs.map { Self.round2($0) },
+                        smart_turn_ms: smartTurnMs.map { Self.round2($0) },
                         opus_ms: opusMs.map { Self.round2($0) },
-                        qwen_ms: qwenStats.allMs.map { Self.round2($0) },
-                        qwen_commit_ms: qwenStats.commitMs.map { Self.round2($0) },
-                        qwen_final_ms: qwenStats.finalMs.map { Self.round2($0) },
+                        qwen_ms: mtStats.allMs.map { Self.round2($0) },
+                        qwen_commit_ms: mtStats.commitMs.map { Self.round2($0) },
+                        qwen_final_ms: mtStats.finalMs.map { Self.round2($0) },
                         titanet_ms: titanetMs.map { Self.round2($0) }
                     ),
                     paragraphs: BenchmarkParagraphSummary(count: paragraphItems.count, items: paragraphItems),
@@ -713,16 +795,19 @@ final class AccuracyBenchmarkTests: XCTestCase {
             let configSnapshot = BenchmarkConfigSnapshot(
                 eval_dir: evalDirURL.path,
                 models_dir: modelsDirURL.path,
-                parakeet_dir: ModelManifest.parakeetDir,
+                asr_tier: asrTier.rawValue,
+                parakeet_dir: asrTier == .twoPassHighAccuracy ? ModelManifest.parakeetV3Dir : nil,
+                qwen_asr_dir: qwenASRDirName,
+                smart_turn_enabled: smartTurnEnabled,
+                agc_enabled: agcEnabled,
                 silero_vad: ModelManifest.sileroVADFilename,
                 titanet: ModelManifest.titanetFilename,
                 opus_mt_dir: ModelManifest.opusMTDir,
-                qwen_model: qwenFilename,
+                qwen_model: mtFilename,
                 min_silence_seconds: minSilenceSeconds,
                 vad_threshold: vadThreshold,
                 decode_interval_seconds: decodeIntervalSeconds,
                 max_segment_seconds: maxSegmentSeconds,
-                hotwords_score: hotwordsScore,
                 power_saving: powerSaving,
                 disable_vocab: disableVocab,
                 diarization_enabled: diarizationEnabled,
@@ -730,6 +815,7 @@ final class AccuracyBenchmarkTests: XCTestCase {
                 draft_translation_enabled: draftTranslationEnabled,
                 final_mode: finalMode.rawValue,
                 new_speaker_threshold: speakerConfig.newSpeakerThreshold,
+                update_speaker_threshold: speakerConfig.updateThreshold,
                 max_speakers: speakerConfig.maxSpeakers,
                 paragraph_pause_seconds: paragraphConfig.pauseSeconds,
                 split_paragraph_on_speaker: paragraphConfig.splitOnSpeaker
@@ -752,8 +838,10 @@ final class AccuracyBenchmarkTests: XCTestCase {
             try data.write(to: outputURL, options: .atomic)
             print("[benchmark] Saved report to \(outputURL.path)")
 
+            await mlxRuntime.unload()
             await llamaManager.stop()
         } catch {
+            await mlxRuntime.unload()
             await llamaManager.stop()
             throw error
         }

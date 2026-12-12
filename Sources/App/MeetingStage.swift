@@ -49,14 +49,20 @@ struct MeetingStage: View {
                         if let record = coordinator.workspaceRecord,
                            record.meetingStatus == .draft, let history = coordinator.history {
                             MeetingPreparationView(record: record, history: history,
-                                editor: coordinator.vocabularyEditor(for: record, settings: aiSettings))
+                                editor: coordinator.vocabularyEditor(for: record, settings: aiSettings),
+                                onTitleSaved: {
+                                    if record.id == coordinator.activeRecordID {
+                                        coordinator.pushLiveTopicUpdate()
+                                    }
+                                })
                                 .id(record.id)
                         } else {
                             CaptionsView(
                                 store: coordinator.store,
                                 isListening: coordinator.isRunning,
                                 statusMessage: coordinator.statusMessage,
-                                hideSourceEcho: !coordinator.translateToChinese
+                                hideSourceEcho: !coordinator.translateToChinese,
+                                preferRefined: coordinator.prefersRefinedInLiveDisplay
                             )
                         }
                     }
@@ -156,6 +162,35 @@ private struct StageHeader: View {
 
                 Spacer(minLength: 8)
 
+                if coordinator.store.hasRefinedSections {
+                    Picker("", selection: Binding(
+                        get: { coordinator.showLiveRefined },
+                        set: { coordinator.showLiveRefined = $0 }
+                    )) {
+                        Text("Refined").tag(true)
+                        Text("Original").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .padding(.trailing, 4)
+                    .accessibilityIdentifier("stage.liveRefinedPicker")
+                }
+
+                if coordinator.canShowLiveRollingRefinementControls {
+                    let active = coordinator.engineSettings.liveRollingRefinementEnabled
+                    iconButton(
+                        "sparkles",
+                        help: active
+                            ? String(localized: "Live Auto-Refine: On")
+                            : String(localized: "Live Auto-Refine: Off"),
+                        active: active
+                    ) {
+                        Task { await coordinator.setLiveRollingRefinementEnabled(!active) }
+                    }
+                    .accessibilityIdentifier("stage.liveAutoRefineToggle")
+                }
+
                 iconButton("square.and.arrow.up", help: String(localized: "Export Transcript")) {
                     TranscriptExporter.exportWithPanel(
                         store: coordinator.store,
@@ -178,6 +213,11 @@ private struct StageHeader: View {
             if let record = coordinator.workspaceRecord, let history = coordinator.history {
                 MeetingPreparationView(record: record, history: history,
                     editor: coordinator.vocabularyEditor(for: record, settings: aiSettings),
+                    onTitleSaved: {
+                        if record.id == coordinator.activeRecordID {
+                            coordinator.pushLiveTopicUpdate()
+                        }
+                    },
                     onDone: { showingPreparation = false })
                     .id(record.id)
                     .frame(width: 620, height: 640)
@@ -252,19 +292,24 @@ private struct StageHeader: View {
         let state = refinement?.refiner.state ?? .idle
         let busy = refinement?.isRefining == true
         let failed = refinement?.errorMessage != nil
+        let hasUnrefinedLines = record.lines.contains {
+            $0.refinedSource == nil && !$0.sourceText.trimmed.isEmpty
+        }
         let label: String = switch state {
         case .refining(let done, let total): String(localized: "Refining \(done)/\(total)")
         case .error: String(localized: "Refinement Failed — Retry")
         case .idle:
             if failed { String(localized: "Refinement Failed — Retry") }
             else if !configured { aiSettings.settingsActionTitle }
-            else if record.hasRefinement { String(localized: "Refine Again") }
+            else if record.hasRefinement && !hasUnrefinedLines { String(localized: "Refine Again") }
             else { record.translateToChinese ? String(localized: "Refine Translation") : String(localized: "Refine Transcript") }
         }
 
         return Button {
             if configured {
-                coordinator.refinement(for: record, settings: aiSettings)?.start()
+                coordinator.refinement(for: record, settings: aiSettings)?.start(
+                    forceAll: record.hasRefinement && !hasUnrefinedLines
+                )
             } else {
                 settingsNavigation.openAISettings()
             }

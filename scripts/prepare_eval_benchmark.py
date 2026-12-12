@@ -33,7 +33,7 @@ import sys
 import time
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from urllib.request import ProxyHandler, Request, build_opener
 import wave
 
@@ -95,7 +95,14 @@ class HFClient:
         proxies = detect_proxies()
         self.opener = build_opener(ProxyHandler(proxies)) if proxies else build_opener()
         if proxies:
-            print(f"[proxy] Using detected proxy: {proxies}", flush=True)
+            sanitized: dict[str, str] = {}
+            for scheme, raw_url in proxies.items():
+                parsed = urlparse(raw_url)
+                host = parsed.hostname or ""
+                port = f":{parsed.port}" if parsed.port else ""
+                p_scheme = f"{parsed.scheme}://" if parsed.scheme else ""
+                sanitized[scheme] = f"{p_scheme}{host}{port}" if host else "<configured>"
+            print(f"[proxy] Using detected proxy: {sanitized}", flush=True)
 
     def get_bytes(self, url: str) -> bytes:
         last_err: Exception | None = None
@@ -234,6 +241,10 @@ def validate_wav(path: Path) -> dict[str, Any]:
         )
     if nframes == 0:
         raise RuntimeError(f"Empty WAV file: {path}")
+    if len(raw) != nframes * ch * sw:
+        raise RuntimeError(
+            f"Truncated WAV file {path}: read {len(raw)} bytes, expected {nframes * ch * sw}"
+        )
 
     samples = array.array("h")
     samples.frombytes(raw)

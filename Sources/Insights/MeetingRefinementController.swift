@@ -30,7 +30,10 @@ final class MeetingRefinementController {
                                     providerFactory: providerFactory)
     }
 
-    func start() {
+    /// Refine the meeting transcript. When `forceAll` is false and some lines were already
+    /// refined during live rolling refinement, only remaining unrefined lines are sent;
+    /// when `forceAll` is true (or all lines are already refined), the full transcript is re-refined.
+    func start(forceAll: Bool = false) {
         guard !isRefining else { return }
         guard settings.isEnabled else {
             errorMessage = LLMError.disabled.localizedDescription
@@ -39,12 +42,14 @@ final class MeetingRefinementController {
         do {
             guard let record = try history.record(id: meetingID), record.meetingStatus == .ended else { return }
             let expectedToken = token
-            let lines = record.lines
+            let allLines = record.lines
+            let unrefinedLines = allLines.filter { $0.refinedSource == nil && !$0.sourceText.trimmed.isEmpty }
+            let linesToRefine = (!forceAll && !unrefinedLines.isEmpty && unrefinedLines.count < allLines.count)
+                ? unrefinedLines
+                : allLines
             let translateToChinese = record.translateToChinese
             let glossary = record.glossaryJSON
-            let vocabulary = SpeechVocabularySettings.normalized(
-                vocabularySettings.phrases + record.vocabulary.map(\.phrase)
-            )
+            let vocabulary = record.effectiveVocabulary(global: vocabularySettings.phrases)
             errorMessage = nil
             isRefining = true
             refinementTask = Task { @MainActor [weak self] in
@@ -54,7 +59,7 @@ final class MeetingRefinementController {
                 }
                 do {
                     try Task.checkCancellation()
-                    let outcome = try await refiner.refine(lines: lines, translateToChinese: translateToChinese,
+                    let outcome = try await refiner.refine(lines: linesToRefine, translateToChinese: translateToChinese,
                                                           priorGlossaryJSON: glossary, vocabulary: vocabulary)
                     try Task.checkCancellation()
                     guard token == expectedToken, let owner = try history.record(id: meetingID) else { return }

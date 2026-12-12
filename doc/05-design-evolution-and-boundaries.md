@@ -82,7 +82,7 @@ Native English interim timestamps covered the whole cumulative hypothesis, so th
 
 ### 4.2 Engineering
 
-- Unit tests cover `LocalAgreement`, `HypothesisStabilizer`, `AudioResampler`, `VadChunkedASR`, `SentenceTracker`, `SpeakerTracker`, `SpeakerDiarizer`, `CaptionParagraphLayout`, `TranslationScheduler`, `ModelManager`, `LlamaServerManager`, `QwenIncrementalTranslator`, `CaptionStore`, SwiftData upsert/foreign-model guard, AI context/parsing, and floating subtitle presentation. An opt-in `RealFiveModelSmokeTests` exercises all 5 real local models end-to-end.
+- Unit tests cover `LocalAgreement`, `HypothesisStabilizer`, `AudioResampler`, `CausalSpeechAGC`, `VadChunkedASR` (20 s soft-split, Smart Turn v3.2, pre-AGC routing), `SentenceTracker` (Pass-2 upgrades), `SpeakerTracker`, `SpeakerDiarizer`, `CaptionParagraphLayout`, `TranslationScheduler`, `ModelManager`, `LlamaServerManager`, `LocalLLMTranslator`, `LiveRollingRefiner`, `CaptionStore`, SwiftData upsert/foreign-model guard, AI context/parsing, and floating subtitle presentation (`sharingType`). Opt-in `RealFiveModelSmokeTests` and `AccuracyBenchmarkTests` verify all local tiers silently end-to-end.
 - Both Swift 6 targets use `SWIFT_STRICT_CONCURRENCY=complete`. Native C/C++ inference handles are isolated in actors with QoS-configured `DispatchSerialQueue` executors and RAII owner boxes — zero `@unchecked Sendable` or `nonisolated(unsafe)`.
 - The main window is split into container, sidebar, stage, and Inspector, paired with a native `NSPanel` floating subtitle controller bound to the single `CaptureCoordinator`.
 - `build.sh` embeds and signs `llama-server` and its `@loader_path` dylibs before signing the `.app` bundle with the configured Apple Development certificate.

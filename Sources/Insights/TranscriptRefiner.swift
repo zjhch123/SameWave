@@ -375,9 +375,15 @@ final class TranscriptRefiner {
     nonisolated static func prompt(translateToChinese: Bool,
                        configuredVocabulary: [String],
                        glossary: [GlossaryTerm]) -> String {
-        let configuredVocabularyText = configuredVocabulary.isEmpty
+        let entries = SpeechVocabularySettings.entries(from: configuredVocabulary)
+        let configuredVocabularyText = entries.isEmpty
             ? "(No user vocabulary)"
-            : configuredVocabulary.map { "- \($0)" }.joined(separator: "\n")
+            : entries.map { entry in
+                if let preferred = entry.preferredTarget {
+                    return "- \(entry.term) -> \(preferred)"
+                }
+                return "- \(entry.term)"
+            }.joined(separator: "\n")
         let glossaryText = glossary.isEmpty
             ? "(No previous refinement glossary)"
             : glossary.map { "- \($0.term) → \($0.target)" }.joined(separator: "\n")
@@ -386,7 +392,7 @@ final class TranscriptRefiner {
             You are a meeting transcript proofreader and translator. The source language is English and the target language is Simplified Chinese. Conservatively clean up each source line and translate it again.
             Return a JSON object: glossary is an array of terms with term and target; lines is an array of results with the input index i, corrected source, and the Simplified Chinese translation in target.
 
-            User vocabulary (use only when the conversation matches; preserve exact spelling in source and do not insert terms absent from the conversation):
+            User vocabulary (use only when the conversation matches; preserve exact English spelling in source and do not insert terms absent from the conversation; when `term -> target` is specified, use that target translation in target, otherwise keep the term in English):
             \(configuredVocabularyText)
 
             Previous refinement glossary (prefer these translation mappings over your own choices):

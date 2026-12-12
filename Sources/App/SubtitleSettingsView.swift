@@ -4,10 +4,12 @@ import SwiftUI
 struct SubtitleSettingsView: View {
     @Bindable var settings: EngineSettings
     var isSessionLocked: Bool = false
+    var canShowLiveAutoRefine: Bool = false
     let onToggleTranslateToChinese: (Bool) -> Void
     let onParagraphSettingsChanged: () -> Void
     let onModelRequirementChanged: () -> Void
     var onOverlaySettingsChanged: () -> Void = {}
+    var onToggleLiveAutoRefine: (Bool) -> Void = { _ in }
 
     var body: some View {
         Form {
@@ -73,6 +75,14 @@ struct SubtitleSettingsView: View {
                 Toggle("Show on All Spaces", isOn: $settings.overlayAllSpaces)
                     .toggleStyle(.switch)
                     .onChange(of: settings.overlayAllSpaces) { _, _ in onOverlaySettingsChanged() }
+
+                Toggle(isOn: $settings.overlayHideFromScreenSharing) {
+                    Text("Hide from Screen Sharing")
+                    Text("Excludes the floating subtitle window from screen shares and screen recordings.")
+                }
+                .toggleStyle(.switch)
+                .onChange(of: settings.overlayHideFromScreenSharing) { _, _ in onOverlaySettingsChanged() }
+                .accessibilityIdentifier("settings.hideFromScreenSharing")
             }
 
             SwiftUI.Section("Translation") {
@@ -81,10 +91,30 @@ struct SubtitleSettingsView: View {
                     set: { onToggleTranslateToChinese($0) }
                 )) {
                     Text("Translate to Chinese")
-                    Text("When off, SameWave shows English subtitles only and does not load Opus-MT or Qwen.")
+                    Text("When off, SameWave shows English subtitles only and does not load Opus-MT or Hy-MT3.")
                 }
                 .toggleStyle(.switch)
                 .disabled(isSessionLocked)
+
+                if settings.translateToChinese {
+                    Picker("Sentence-Final Mode", selection: $settings.finalTranslationMode) {
+                        ForEach(FinalTranslationMode.allCases) { mode in
+                            Text(mode.localizedLabel).tag(mode)
+                        }
+                    }
+                }
+
+                if canShowLiveAutoRefine {
+                    Toggle(isOn: Binding(
+                        get: { settings.liveRollingRefinementEnabled },
+                        set: { onToggleLiveAutoRefine($0) }
+                    )) {
+                        Text("Live Auto-Refine")
+                        Text("Automatically polishes completed paragraphs in the background while keeping originals intact.")
+                    }
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("settings.liveAutoRefine")
+                }
             }
 
             SwiftUI.Section("Speaker Labels") {
@@ -141,6 +171,14 @@ struct SubtitleSettingsView: View {
             }
 
             SwiftUI.Section("Speech Recognition Timing") {
+                Toggle(isOn: $settings.smartTurnEnabled) {
+                    Text("Prosodic Turn Detection (Smart Turn)")
+                    Text("Closes finished sentences quickly (~0.4s) and holds mid-thought pauses up to 1.4s. Falls back to Minimum Silence when off.")
+                }
+                .toggleStyle(.switch)
+                .onChange(of: settings.smartTurnEnabled) { _, _ in onModelRequirementChanged() }
+                .accessibilityIdentifier("settings.smartTurn")
+
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("ASR Refresh Interval")
@@ -161,6 +199,7 @@ struct SubtitleSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     Slider(value: $settings.asrMinSilenceSeconds, in: 0.2...1.5, step: 0.1)
+                        .disabled(settings.smartTurnEnabled)
                 }
             }
 

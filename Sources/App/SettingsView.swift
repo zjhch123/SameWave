@@ -179,6 +179,8 @@ struct SettingsView: View {
                     SubtitleSettingsView(
                         settings: navigation.engineSettings,
                         isSessionLocked: navigation.coordinator?.isRunning == true,
+                        canShowLiveAutoRefine: navigation.engineSettings.liveRollingRefinerBackend.isLocal
+                            || navigation.aiSettings.isEnabled,
                         onToggleTranslateToChinese: { enabled in
                             if let coordinator = navigation.coordinator {
                                 coordinator.translateToChinese = enabled
@@ -189,14 +191,31 @@ struct SettingsView: View {
                         },
                         onParagraphSettingsChanged: { navigation.coordinator?.syncParagraphConfig() },
                         onModelRequirementChanged: { navigation.modelManager.refreshStatus() },
-                        onOverlaySettingsChanged: { floatingSubtitles?.applyWindowBehavior() }
+                        onOverlaySettingsChanged: { floatingSubtitles?.applyWindowBehavior() },
+                        onToggleLiveAutoRefine: { enabled in
+                            if let coordinator = navigation.coordinator {
+                                Task { await coordinator.setLiveRollingRefinementEnabled(enabled) }
+                            } else {
+                                navigation.engineSettings.liveRollingRefinementEnabled = enabled
+                                navigation.modelManager.refreshStatus()
+                            }
+                        }
                     )
                 }
                 if navigation.selectedTab == .models {
                     ModelsSettingsView(
                         settings: navigation.engineSettings,
                         modelManager: navigation.modelManager,
-                        llamaServerStatus: navigation.coordinator?.llamaServerStatus ?? .stopped
+                        llamaServerStatus: navigation.coordinator?.llamaServerStatus ?? .stopped,
+                        isOnlineAIEnabled: navigation.aiSettings.isEnabled,
+                        onSelectLiveRollingRefinerBackend: { backend in
+                            if let coordinator = navigation.coordinator {
+                                Task { await coordinator.setLiveRollingRefinerBackend(backend) }
+                            } else {
+                                navigation.engineSettings.liveRollingRefinerBackend = backend
+                                navigation.modelManager.refreshStatus()
+                            }
+                        }
                     )
                 }
                 if navigation.selectedTab == .insights {

@@ -159,7 +159,8 @@ final class MeetingHistoryStoreTests: XCTestCase {
         restored.restore(sections: lines.map {
             (id: $0.sectionId, speaker: $0.speakerIdentity,
              source: $0.sourceText, target: $0.targetText, startedAt: $0.spokenAt,
-             segmentID: $0.segmentId, startOffsetSec: $0.startOffsetSec, endOffsetSec: $0.endOffsetSec)
+             segmentID: $0.segmentId, startOffsetSec: $0.startOffsetSec, endOffsetSec: $0.endOffsetSec,
+             refinedSource: $0.refinedSource, refinedTarget: $0.refinedTarget)
         })
         XCTAssertEqual(restored.sections.map(\.speaker), [.remote(label: "S1"), .mine, .remote(label: "S2")])
         XCTAssertEqual(restored.sections.map(\.segmentID), [0, 1, 2])

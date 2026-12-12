@@ -10,6 +10,8 @@ struct CaptionsView: View {
     /// True in English-only mode (`translateToChinese == false`): renders English directly
     /// as the single 25pt primary text block with no Chinese block or duplicate source echo.
     var hideSourceEcho: Bool = false
+    /// True when Live Auto-Refine polished text should be preferred for completed sections.
+    var preferRefined: Bool = false
 
     // Adaptive macOS 26 Light & Dark tokens delegated to SameWaveColors.
     static let bg          = SameWaveColors.canvas
@@ -63,9 +65,18 @@ struct CaptionsView: View {
             ScrollView(.vertical, showsIndicators: true) {
                 LazyVStack(alignment: .leading, spacing: 24) {
                     ForEach(store.paragraphLayout.paragraphs) { paragraph in
-                        CaptionParagraphRow(speaker: paragraph.speaker,
-                                            sections: paragraph.sectionIDs.compactMap { store.section(id: $0) },
-                                            hideSourceEcho: hideSourceEcho)
+                        let sections = paragraph.sectionIDs.compactMap { store.section(id: $0) }
+                        if SubtitleParagraphText.hasVisibleContent(
+                            sections: sections,
+                            showEnglish: true,
+                            showChinese: !hideSourceEcho,
+                            preferRefined: preferRefined
+                        ) {
+                            CaptionParagraphRow(speaker: paragraph.speaker,
+                                                sections: sections,
+                                                hideSourceEcho: hideSourceEcho,
+                                                preferRefined: preferRefined)
+                        }
                     }
                 }
                 .frame(maxWidth: 800)
@@ -164,11 +175,18 @@ struct CaptionParagraphRow: View {
     let speaker: Speaker
     let sections: [Section]
     let hideSourceEcho: Bool
+    var preferRefined: Bool = false
 
-    private static func hasVisibleTarget(_ section: Section) -> Bool {
-        !section.committedTarget.trimmed.isEmpty
-            || !section.pendingTarget.trimmed.isEmpty
-            || !section.targetText.trimmed.isEmpty
+    static func isUnrecoveredFailure(_ section: Section, preferRefined: Bool) -> Bool {
+        guard section.translationState == .failed else { return false }
+        if preferRefined, section.contentState == .sealed, let refinedTarget = section.refinedTarget {
+            let hasTarget = !TranscriptText.singleLine(refinedTarget).isEmpty
+            let clearedFiller = TranscriptText.singleLine(section.refinedSource ?? "").isEmpty
+            if hasTarget || clearedFiller {
+                return false
+            }
+        }
+        return true
     }
 
     private var chineseAttributed: AttributedString {
@@ -179,6 +197,7 @@ struct CaptionParagraphRow: View {
                 section: section,
                 stableColor: CaptionsView.fg,
                 unstableColor: CaptionsView.muted,
+                preferRefined: preferRefined,
                 into: &result,
                 previous: &previous
             )
@@ -196,6 +215,7 @@ struct CaptionParagraphRow: View {
                 section: section,
                 committedColor: committedColor,
                 tentativeColor: tentativeColor,
+                preferRefined: preferRefined,
                 into: &result,
                 previous: &previous
             )
@@ -204,15 +224,17 @@ struct CaptionParagraphRow: View {
     }
 
     var body: some View {
-        let failed = sections.contains { $0.translationState == .failed }
+        let failed = sections.contains { Self.isUnrecoveredFailure($0, preferRefined: preferRefined) }
         let failedWithoutTarget = sections.contains {
-            $0.translationState == .failed && !Self.hasVisibleTarget($0)
+            Self.isUnrecoveredFailure($0, preferRefined: preferRefined)
+                && !SubtitleParagraphText.hasVisibleChinese(section: $0, preferRefined: preferRefined)
         }
         let chinese = hideSourceEcho ? AttributedString() : chineseAttributed
         let english = englishAttributed
         let hasChinese = !chinese.characters.isEmpty
         let hasEnglish = !english.characters.isEmpty
 
+        if hasChinese || hasEnglish || failed {
         let tone = CaptionsView.speakerColor(for: speaker)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
@@ -275,5 +297,6 @@ struct CaptionParagraphRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .transaction { $0.animation = nil }
+        }
     }
 }

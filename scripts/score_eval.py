@@ -26,6 +26,7 @@ from pathlib import Path
 import re
 import sys
 from typing import Any
+import unicodedata
 
 CONTRACTIONS: dict[str, str] = {
     "i'm": "i am",
@@ -186,25 +187,36 @@ def edit_distance(ref: list[str], hyp: list[str]) -> int:
     return prev[m]
 
 
-def compute_chrf2(reference: str, hypothesis: str, max_order: int = 6, beta: float = 2.0) -> float:
-    """Standard corpus/segment chrF2 (Popovic 2015) over whitespace-stripped characters."""
-    ref_s = WHITESPACE_RE.sub("", reference)
-    hyp_s = WHITESPACE_RE.sub("", hypothesis)
-    if not ref_s or not hyp_s:
-        return 0.0
+def compute_chrf2_corpus(
+    pairs: list[tuple[str, str]], max_order: int = 6, beta: float = 2.0
+) -> float:
+    """Standard corpus chrF2 (Popovic 2015) accumulating per-clip n-gram hits/totals cleanly."""
+    overlaps = [0] * max_order
+    hyp_totals = [0] * max_order
+    ref_totals = [0] * max_order
+    for reference, hypothesis in pairs:
+        ref_s = WHITESPACE_RE.sub("", reference)
+        hyp_s = WHITESPACE_RE.sub("", hypothesis)
+        for n in range(1, max_order + 1):
+            ref_ok = len(ref_s) >= n
+            hyp_ok = len(hyp_s) >= n
+            if ref_ok:
+                ref_ng = Counter(ref_s[i : i + n] for i in range(len(ref_s) - n + 1))
+                ref_totals[n - 1] += sum(ref_ng.values())
+            if hyp_ok:
+                hyp_ng = Counter(hyp_s[i : i + n] for i in range(len(hyp_s) - n + 1))
+                hyp_totals[n - 1] += sum(hyp_ng.values())
+            if ref_ok and hyp_ok:
+                overlaps[n - 1] += sum(min(cnt, ref_ng[g]) for g, cnt in hyp_ng.items())
+
     total_p = 0.0
     total_r = 0.0
     valid_orders = 0
-    for n in range(1, max_order + 1):
-        if len(ref_s) < n or len(hyp_s) < n:
+    for idx in range(max_order):
+        if ref_totals[idx] == 0 and hyp_totals[idx] == 0:
             continue
-        ref_ng = Counter(ref_s[i : i + n] for i in range(len(ref_s) - n + 1))
-        hyp_ng = Counter(hyp_s[i : i + n] for i in range(len(hyp_s) - n + 1))
-        overlap = sum(min(cnt, ref_ng[g]) for g, cnt in hyp_ng.items())
-        hyp_total = sum(hyp_ng.values())
-        ref_total = sum(ref_ng.values())
-        total_p += overlap / hyp_total if hyp_total else 0.0
-        total_r += overlap / ref_total if ref_total else 0.0
+        total_p += (overlaps[idx] / hyp_totals[idx]) if hyp_totals[idx] > 0 else 0.0
+        total_r += (overlaps[idx] / ref_totals[idx]) if ref_totals[idx] > 0 else 0.0
         valid_orders += 1
     if valid_orders == 0:
         return 0.0
@@ -216,15 +228,47 @@ def compute_chrf2(reference: str, hypothesis: str, max_order: int = 6, beta: flo
     return 100.0 * (1.0 + beta_sq) * avg_p * avg_r / (beta_sq * avg_p + avg_r)
 
 
+def compute_chrf2(reference: str, hypothesis: str, max_order: int = 6, beta: float = 2.0) -> float:
+    """Standard segment chrF2 (Popovic 2015) over whitespace-stripped characters."""
+    return compute_chrf2_corpus([(reference, hypothesis)], max_order=max_order, beta=beta)
+
+
+def normalize_echo_text(text: str) -> str:
+    """Trim leading/trailing Unicode punctuation & whitespace while preserving math symbols (e.g. 'C++')."""
+    s = text.strip()
+    start = 0
+    end = len(s)
+    while start < end and (s[start].isspace() or unicodedata.category(s[start])[0] in ("P", "Z")):
+        start += 1
+    while end > start and (s[end - 1].isspace() or unicodedata.category(s[end - 1])[0] in ("P", "Z")):
+        end -= 1
+    return s[start:end].lower()
+
+
+def parse_vocabulary_entry(raw: str) -> tuple[str, str]:
+    """Parse optional `Term -> target` / `Term → target` vocabulary mapping into `(term, target)`."""
+    for sep in ("->", "→"):
+        if sep in raw:
+            left, right = raw.split(sep, 1)
+            term = left.strip()
+            target = right.strip()
+            if not term:
+                return "", ""
+            return term, (target if target else term)
+    term = raw.strip()
+    return term, term
+
+
 def count_term_occurrences(text: str, term: str, case_sensitive: bool = False) -> int:
     """Count word-boundary-aware occurrences of a vocabulary term in text."""
     if not text or not term:
         return 0
     flags = 0 if case_sensitive else re.IGNORECASE
     escaped = re.escape(term)
-    # Use ASCII word boundaries when the term starts/ends with alphanumeric characters.
-    prefix = r"(?<![A-Za-z0-9])" if term[0].isalnum() else ""
-    suffix = r"(?![A-Za-z0-9])" if term[-1].isalnum() else ""
+    # Apply ASCII word boundaries only when the term starts/ends with an ASCII alphanumeric char,
+    # so CJK targets adjacent to ASCII (e.g. "存储层API") match cleanly.
+    prefix = r"(?<![A-Za-z0-9])" if (term[0].isascii() and term[0].isalnum()) else ""
+    suffix = r"(?![A-Za-z0-9])" if (term[-1].isascii() and term[-1].isalnum()) else ""
     return len(re.findall(prefix + escaped + suffix, text, flags=flags))
 
 
@@ -539,10 +583,13 @@ def score_clip(clip_ref: dict[str, Any], clip_res: dict[str, Any]) -> dict[str, 
     glossary_en_recognized = 0
     glossary_zh_retained = 0
     vocab_details: list[dict[str, Any]] = []
-    for term in vocab:
+    for raw_entry in vocab:
+        term, target = parse_vocabulary_entry(raw_entry)
+        if not term:
+            continue
         r_cnt = count_term_occurrences(ref_en_full, term, case_sensitive=False)
         h_en_cnt = count_term_occurrences(hyp_en_full, term, case_sensitive=False)
-        h_zh_cnt = count_term_occurrences(hyp_zh_full, term, case_sensitive=False)
+        h_zh_cnt = count_term_occurrences(hyp_zh_full, target, case_sensitive=False)
         matched_en = min(r_cnt, h_en_cnt)
         retained_zh = min(h_en_cnt, h_zh_cnt)
         kwr_ref_total += r_cnt
@@ -552,6 +599,7 @@ def score_clip(clip_ref: dict[str, Any], clip_res: dict[str, Any]) -> dict[str, 
         vocab_details.append(
             {
                 "term": term,
+                "target": target,
                 "ref_en": r_cnt,
                 "hyp_en": h_en_cnt,
                 "hyp_zh": h_zh_cnt,
@@ -593,12 +641,25 @@ def score_clip(clip_ref: dict[str, Any], clip_res: dict[str, Any]) -> dict[str, 
         for s in non_empty_en_sections
         if s.get("translation_state") == "failed" or not (s.get("target_text") or "").strip()
     )
+    applied_vocab = clip_res.get("vocabulary_applied")
+    echo_vocab = vocab if applied_vocab is None else applied_vocab
+    verbatim_vocab_pairs = {
+        (normalize_echo_text(t), normalize_echo_text(tgt))
+        for raw_entry in echo_vocab
+        for t, tgt in [parse_vocabulary_entry(raw_entry)]
+        if t and tgt
+    }
     untranslated_echo_zh = sum(
         1
         for s in non_empty_en_sections
         if len(normalize_strict_words(s.get("source_text") or "")) >= 4
         and (s.get("target_text") or "").strip()
         and not CJK_RE.search(s.get("target_text") or "")
+        and (
+            normalize_echo_text(s.get("source_text") or ""),
+            normalize_echo_text(s.get("target_text") or ""),
+        )
+        not in verbatim_vocab_pairs
     )
 
     ref_zh_full = "".join((r.get("zh") or "").strip() for r in refs) if clip_ref.get("has_zh_reference") else None
@@ -717,10 +778,7 @@ def aggregate_clips(scored: list[dict[str, Any]]) -> dict[str, Any]:
 
     zh_clips = [c for c in scored if c["ref_zh_full"]]
     chrf2_agg = (
-        compute_chrf2(
-            "".join(c["ref_zh_full"] for c in zh_clips),
-            "".join(c["hyp_zh_full"] for c in zh_clips),
-        )
+        compute_chrf2_corpus([(c["ref_zh_full"], c["hyp_zh_full"]) for c in zh_clips])
         if zh_clips
         else None
     )
@@ -856,10 +914,11 @@ def render_single_markdown(ev: dict[str, Any]) -> str:
         f"**Audio**: {ev['overall']['audio_duration_sec'] / 60.0:.2f} min ({len(ev['clips'])} clips)"
     )
     lines.append(
-        f"- **Config**: `minSilence={cfg.get('min_silence_seconds')}s`, "
-        f"`vadThreshold={cfg.get('vad_threshold')}`, `hotwordsScore={cfg.get('hotwords_score')}`, "
+        f"- **Config**: `asrTier={cfg.get('asr_tier')}`, `smartTurn={cfg.get('smart_turn_enabled')}`, "
+        f"`minSilence={cfg.get('min_silence_seconds')}s`, "
+        f"`vadThreshold={cfg.get('vad_threshold')}`, "
         f"`powerSaving={cfg.get('power_saving')}`, `disableVocab={cfg.get('disable_vocab')}`, "
-        f"`finalMode={cfg.get('final_mode')}`, `qwen={cfg.get('qwen_model')}`"
+        f"`finalMode={cfg.get('final_mode')}`, `mtModel={cfg.get('qwen_model')}`"
     )
     lines.append("")
 
