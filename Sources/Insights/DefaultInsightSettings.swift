@@ -44,6 +44,23 @@ final class DefaultInsightSettings {
         try persist(templatesForNewMeeting().filter { $0.id != id })
     }
 
+    @discardableResult
+    func removeWithSnapshot(id: UUID) throws -> (template: InsightTemplate, index: Int)? {
+        var updated = try templatesForNewMeeting()
+        guard let index = updated.firstIndex(where: { $0.id == id }) else { return nil }
+        let removed = updated.remove(at: index)
+        try persist(updated)
+        return (removed, index)
+    }
+
+    func restore(_ template: InsightTemplate, at index: Int) throws {
+        var updated = try templatesForNewMeeting()
+        guard !updated.contains(where: { $0.id == template.id }) else { return }
+        let clamped = min(max(0, index), updated.count)
+        updated.insert(template.normalized, at: clamped)
+        try persist(updated)
+    }
+
     func move(id: UUID, to index: Int) throws {
         var updated = try templatesForNewMeeting()
         guard let source = updated.firstIndex(where: { $0.id == id }), updated.indices.contains(index) else {

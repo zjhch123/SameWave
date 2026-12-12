@@ -93,6 +93,25 @@ final class HistoryTranscriptTests: XCTestCase {
         XCTAssertEqual(scroll.contentView.bounds.origin.y, 0, accuracy: 1)
     }
 
+    func testLongHistoryReservesBottomClearanceAboveFloatingDock() async throws {
+        let lines = (0..<40).map { makeLine(source: "Ended meeting sentence \($0).", target: "第 \($0) 句译文。", id: $0) }
+        let host = NSHostingView(rootView: HistoryDetailView(record: makeRecord(lines: lines)))
+        let window = makeWindow(host)
+        defer { window.close() }
+        try await settle(host)
+        let scroll = try XCTUnwrap(findTranscript(in: host))
+        let textView = scroll.transcriptTextView
+        let layout = try XCTUnwrap(textView.layoutManager)
+        let container = try XCTUnwrap(textView.textContainer)
+        let lastGlyph = layout.boundingRect(
+            forGlyphRange: NSRange(location: layout.numberOfGlyphs - 1, length: 1),
+            in: container
+        )
+        let bottomClearance = textView.frame.height - (lastGlyph.maxY + textView.textContainerOrigin.y)
+        XCTAssertGreaterThanOrEqual(bottomClearance, 92,
+                                    "Final transcript line must scroll cleanly clear of the bottom floating dock")
+    }
+
     func testSourceEchoAndMissingTranslationsRemainReadable() {
         let untranslated = "Waiting for the saved translation."
         let record = makeRecord(lines: [

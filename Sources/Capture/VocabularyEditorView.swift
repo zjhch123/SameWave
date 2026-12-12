@@ -7,12 +7,16 @@ struct VocabularyEditorView: View {
     var isEmbeddedInSettings = false
     var meetingDocuments: [VocabularySourceDocument] = []
     var manageContext: (() -> Void)?
+    var undoCenter: UndoToastCenter?
     @Environment(\.dismiss) private var dismiss
     @Environment(SettingsNavigation.self) private var settingsNavigation
     @State private var choosingFiles = false
     @State private var position = ScrollPosition()
     @State private var trackingScroll = false
+    @State private var localUndoCenter = UndoToastCenter()
     @FocusState private var focus: VocabularyEditorStore.Focus?
+
+    private var activeUndoCenter: UndoToastCenter { undoCenter ?? localUndoCenter }
 
     static var markdownContentTypes: [UTType] {
         [UTType(filenameExtension: "md") ?? .plainText,
@@ -36,9 +40,15 @@ struct VocabularyEditorView: View {
             Form {
                 extraction
                 if showsSuggestions { VocabularySuggestionsView(editor: editor, focus: $focus) }
-                VocabularySavedTermsView(editor: editor, focus: $focus)
+                VocabularySavedTermsView(
+                    editor: editor,
+                    undoCenter: activeUndoCenter,
+                    showsScopeLabel: isEmbeddedInSettings,
+                    focus: $focus
+                )
             }
             .formStyle(.grouped)
+            .clipped()
             .scrollPosition($position)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
                 if trackingScroll { editor.scrollOffset = max(0, offset) }
@@ -46,15 +56,21 @@ struct VocabularyEditorView: View {
             if !isEmbeddedInSettings {
                 Divider()
                 HStack {
-                    Text("Drafts are kept until you quit the app.")
-                        .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Done") { dismiss() }
-                }.padding(12)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
         }
         .frame(width: 600, height: isEmbeddedInSettings ? nil : 540)
         .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(alignment: .bottom) {
+            if !isEmbeddedInSettings && undoCenter == nil {
+                UndoToastView(center: localUndoCenter)
+                    .padding(.bottom, 56)
+            }
+        }
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: Self.markdownContentTypes,
                       allowsMultipleSelection: true, onCompletion: editor.chooseFiles)
         .onAppear {
@@ -69,7 +85,12 @@ struct VocabularyEditorView: View {
         .onChange(of: isActive) { _, active in
             focus = active ? editor.focusedField : nil
         }
-        .onDisappear { trackingScroll = false }
+        .onDisappear {
+            trackingScroll = false
+            if !isEmbeddedInSettings && undoCenter == nil {
+                localUndoCenter.commitPending()
+            }
+        }
         .onChange(of: importer.candidates.count, initial: true) { _, count in
             if count > 10 { editor.showsBottomActions = true }
         }
@@ -245,12 +266,16 @@ private struct VocabularySuggestionsView: View {
 
 private struct VocabularySavedTermsView: View {
     @Bindable var editor: VocabularyEditorStore
+    let undoCenter: UndoToastCenter
+    var showsScopeLabel = true
     @FocusState<VocabularyEditorStore.Focus?>.Binding var focus: VocabularyEditorStore.Focus?
 
     var body: some View {
         SwiftUI.Section {
             HStack {
-                Text(editor.scopeLabel).foregroundStyle(.secondary)
+                if showsScopeLabel {
+                    Text(editor.scopeLabel).foregroundStyle(.secondary)
+                }
                 Spacer()
                 if editor.isAddingTerms {
                     Button("Hide") { editor.isAddingTerms = false; editor.focusedField = nil; focus = nil }
@@ -292,7 +317,7 @@ private struct VocabularySavedTermsView: View {
             } else {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(editor.phrases, id: \.self) { phrase in
-                        VocabularySavedTermRow(phrase: phrase, editor: editor, focus: $focus)
+                        VocabularySavedTermRow(phrase: phrase, editor: editor, undoCenter: undoCenter, focus: $focus)
                     }
                 }
             }
@@ -302,7 +327,7 @@ private struct VocabularySavedTermsView: View {
                 Text("\(editor.phrases.count)").foregroundStyle(.secondary)
             }
         } footer: {
-            Text("Saved terms apply immediately to live recognition and translation, and on Start or Resume.")
+            Text("Applies to live recognition and translation.")
         }
     }
 }
@@ -310,6 +335,7 @@ private struct VocabularySavedTermsView: View {
 private struct VocabularySavedTermRow: View {
     let phrase: String
     @Bindable var editor: VocabularyEditorStore
+    let undoCenter: UndoToastCenter
     @FocusState<VocabularyEditorStore.Focus?>.Binding var focus: VocabularyEditorStore.Focus?
 
     var body: some View {
@@ -332,7 +358,7 @@ private struct VocabularySavedTermRow: View {
                 Button { editor.beginEditing(phrase); focus = .saved } label: { Image(systemName: "pencil") }
                     .disabled(editor.editingPhrase != nil)
                     .accessibilityLabel("Edit \(phrase)").help("Edit \(phrase)")
-                Button { editor.remove(phrase) } label: { Image(systemName: "trash") }
+                Button { editor.remove(phrase, undoCenter: undoCenter) } label: { Image(systemName: "trash") }
                     .accessibilityLabel("Remove \(phrase)").help("Remove \(phrase)")
             }
         }.buttonStyle(.borderless).frame(height: 36)

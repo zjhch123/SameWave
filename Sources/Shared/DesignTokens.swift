@@ -62,6 +62,30 @@ enum SameWaveColors {
         dark:  NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.09)
     )
 
+    /// Subtle shimmer/skeleton fills for optimistic loading states.
+    static let skeletonFill = dynamic(
+        light: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.065),
+        dark:  NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.085)
+    )
+
+    static let skeletonHighlight = dynamic(
+        light: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.12),
+        dark:  NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.16)
+    )
+
+    /// Transcript search match highlights (Light & Dark adaptive).
+    static let searchMatchFillNS = dynamicNS(
+        light: NSColor(srgbRed: 1.000, green: 0.855, blue: 0.278, alpha: 0.36),
+        dark:  NSColor(srgbRed: 0.961, green: 0.753, blue: 0.220, alpha: 0.28)
+    )
+    static let searchMatchFill = Color(nsColor: searchMatchFillNS)
+
+    static let searchActiveMatchFillNS = dynamicNS(
+        light: NSColor(srgbRed: 0.988, green: 0.565, blue: 0.145, alpha: 0.48),
+        dark:  NSColor(srgbRed: 1.000, green: 0.620, blue: 0.180, alpha: 0.50)
+    )
+    static let searchActiveMatchFill = Color(nsColor: searchActiveMatchFillNS)
+
     // MARK: - Typography
 
     static let primaryTextNS = dynamicNS(

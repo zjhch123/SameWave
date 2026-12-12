@@ -5,6 +5,7 @@ struct MeetingPreparationView: View {
     let record: MeetingRecord
     let history: MeetingHistoryStore
     let editor: VocabularyEditorStore
+    let externalUndoCenter: UndoToastCenter?
     let onTitleSaved: (() -> Void)?
     let onDone: (() -> Void)?
     @State private var title: String
@@ -13,21 +14,26 @@ struct MeetingPreparationView: View {
     @State private var editingDefinition: InsightDefinition?
     @State private var addingDefinition = false
     @State private var showingArchive = false
-    @State private var removal = InsightRemovalState()
+    @State private var localUndoCenter = UndoToastCenter()
     @State private var setupSources: [MeetingRecord] = []
     @State private var inheritanceNotice: String?
 
     init(record: MeetingRecord, history: MeetingHistoryStore,
          editor: VocabularyEditorStore,
+         undoCenter: UndoToastCenter? = nil,
          onTitleSaved: (() -> Void)? = nil,
          onDone: (() -> Void)? = nil) {
         self.record = record
         self.history = history
         self.editor = editor
+        self.externalUndoCenter = undoCenter
         self.onTitleSaved = onTitleSaved
         self.onDone = onDone
         _title = State(initialValue: record.userTitle)
     }
+
+    private var activeUndoCenter: UndoToastCenter { externalUndoCenter ?? localUndoCenter }
+    private var showsLocalToastOverlay: Bool { externalUndoCenter == nil }
 
     private var importer: VocabularyImportController { editor.importer }
     private var availableSetupSources: [MeetingRecord] {
@@ -38,48 +44,58 @@ struct MeetingPreparationView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Meeting Preparation")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(SameWaveColors.primaryText)
-                    Spacer()
-                    if let onDone {
-                        Button("Done", action: onDone).keyboardShortcut(.defaultAction)
+            VStack(alignment: .leading, spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text("Meeting Preparation")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(SameWaveColors.primaryText)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 8)
+                        if record.meetingStatus == .draft {
+                            inheritSetupMenu
+                        }
+                        if let onDone {
+                            Button("Done", action: onDone).keyboardShortcut(.defaultAction)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text("Meeting Preparation")
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundStyle(SameWaveColors.primaryText)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 8)
+                            if let onDone {
+                                Button("Done", action: onDone).keyboardShortcut(.defaultAction)
+                            }
+                        }
+                        if record.meetingStatus == .draft {
+                            HStack {
+                                Spacer(minLength: 0)
+                                inheritSetupMenu
+                            }
+                        }
                     }
                 }
                 Text("Optional. Start whenever you’re ready.")
-                    .font(.system(size: 13))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(SameWaveColors.secondaryText)
-                if record.meetingStatus == .draft {
-                    Menu {
-                        ForEach(availableSetupSources) { source in
-                            let summary = String(localized: "Documents: \(source.documents.count) · Terms: \(source.vocabulary.count) · Insights: \(source.definitions.count)")
-                            Button {
-                                inheritSetup(from: source)
-                            } label: {
-                                Text(verbatim: "\(source.displayTitle) · \(summary)")
-                            }
-                        }
-                    } label: {
-                        Label("Inherit Setup…", systemImage: "doc.on.doc")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .help("Copies documents, vocabulary, and insights. Untouched defaults are replaced; other setup is merged.")
-                    .fixedSize()
-                    .disabled(availableSetupSources.isEmpty)
-                    .accessibilityIdentifier("preparation.inheritSetup")
-                }
             }
-            .padding(.horizontal, 24).padding(.top, 24).padding(.bottom, 18)
-            .frame(maxWidth: 640)
+            .padding(.horizontal, 24).padding(.top, 24).padding(.bottom, 16)
+            .frame(maxWidth: 640, alignment: .leading)
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if let error { Text(error).font(.caption).foregroundStyle(SameWaveColors.danger).textSelection(.enabled) }
+                    VStack(alignment: .leading, spacing: 16) {
+                        if let error {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(SameWaveColors.danger)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         if let inheritanceNotice {
-                            Text(inheritanceNotice).font(.caption).foregroundStyle(SameWaveColors.secondaryText)
-                                .accessibilityIdentifier("preparation.inheritanceNotice")
+                            inheritanceStatusBanner(inheritanceNotice)
                         }
                         preparationCard {
                             HStack(spacing: 8) {
@@ -88,11 +104,6 @@ struct MeetingPreparationView: View {
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(SameWaveColors.primaryText)
                                 Spacer()
-                                if title == record.userTitle {
-                                    Text("Saved")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(SameWaveColors.tertiaryText)
-                                }
                             }
                             HStack(spacing: 8) {
                                 TextField("Meeting title", text: $title).textFieldStyle(.roundedBorder)
@@ -117,7 +128,7 @@ struct MeetingPreparationView: View {
                                         .font(.system(size: 13, weight: .semibold))
                                         .foregroundStyle(SameWaveColors.primaryText)
                                 }
-                                Text("\(record.vocabulary.count) saved terms · This meeting")
+                                Text("\(record.vocabulary.count) saved terms")
                                     .foregroundStyle(SameWaveColors.secondaryText)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -183,7 +194,7 @@ struct MeetingPreparationView: View {
                                     moveUp: { moveDefinition(definition.id, to: index - 1) },
                                     moveDown: { moveDefinition(definition.id, to: index + 1) },
                                     edit: { editingDefinition = definition },
-                                    remove: { removal.request(definition.template) },
+                                    remove: { removeDefinitionOptimistically(definition) },
                                     moveToEnd: { dropDefinition($0, before: nil) }) { id in
                                         dropDefinition(id, before: definition.id)
                                 }
@@ -197,9 +208,14 @@ struct MeetingPreparationView: View {
                                     .buttonStyle(.plain).font(.caption).foregroundStyle(SameWaveColors.accent)
                             }
                         }
-                    }.padding(.horizontal, 24).padding(.bottom, 24).frame(maxWidth: 640)
-                        .frame(maxWidth: .infinity, alignment: .top)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.top, 4)
+                    .padding(.bottom, 28)
+                    .frame(maxWidth: 640)
+                    .frame(maxWidth: .infinity, alignment: .top)
                 }
+                .clipped()
                 .foregroundStyle(SameWaveColors.primaryText)
                 .onChange(of: contextFocusRequest) { _, _ in proxy.scrollTo("context", anchor: .top) }
                 .sheet(isPresented: $managingVocabulary, onDismiss: {
@@ -212,11 +228,11 @@ struct MeetingPreparationView: View {
                         .modifier(SettingsSheet())
                 }
                 .sheet(item: $editingDefinition) { definition in
-                    InsightDefinitionEditor(record: record, history: history, definition: definition)
+                    InsightDefinitionEditor(record: record, history: history, definition: definition, undoCenter: activeUndoCenter)
                         .modifier(SettingsSheet())
                 }
                 .sheet(isPresented: $addingDefinition) {
-                    InsightDefinitionEditor(record: record, history: history, definition: nil)
+                    InsightDefinitionEditor(record: record, history: history, definition: nil, undoCenter: activeUndoCenter)
                         .modifier(SettingsSheet())
                 }
                 .sheet(isPresented: $showingArchive) {
@@ -226,6 +242,12 @@ struct MeetingPreparationView: View {
         }
         .background(SameWaveColors.canvas)
         .foregroundStyle(SameWaveColors.primaryText)
+        .overlay(alignment: .bottom) {
+            if showsLocalToastOverlay {
+                UndoToastView(center: localUndoCenter)
+                    .padding(.bottom, 16)
+            }
+        }
         .onAppear {
             do {
                 var descriptor = FetchDescriptor<MeetingRecord>(
@@ -234,13 +256,26 @@ struct MeetingPreparationView: View {
                 setupSources = try history.context.fetch(descriptor).filter { $0.id != record.id && $0.hasReusableSetup }
             } catch { self.error = error.localizedDescription }
         }
-        .modifier(InsightRemovalConfirmation(state: $removal, remove: { template in
-            guard let definition = record.definitions.first(where: { $0.id == template.id }) else {
-                throw LLMError.invalidRequest(String(localized: "This insight is no longer available."))
+        .onDisappear {
+            if showsLocalToastOverlay {
+                localUndoCenter.commitPending()
             }
-            history.context.delete(definition)
-            try history.save()
-        }, onError: { error = $0.localizedDescription }))
+        }
+    }
+
+    private func removeDefinitionOptimistically(_ definition: InsightDefinition) {
+        do {
+            let snapshot = try history.removeDefinition(definition, from: record)
+            error = nil
+            activeUndoCenter.enqueue(
+                message: String(localized: "Removed \u{201c}\(snapshot.title)\u{201d}"),
+                onUndo: {
+                    try history.restoreDefinition(snapshot, into: record)
+                }
+            )
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     private func inheritSetup(from source: MeetingRecord) {
@@ -262,6 +297,86 @@ struct MeetingPreparationView: View {
         let target = destination.flatMap { value in definitions.firstIndex { $0.id == value } } ?? definitions.count
         moveDefinition(id, to: target > source ? target - 1 : target)
         return true
+    }
+
+    private var inheritSetupMenu: some View {
+        Menu {
+            ForEach(availableSetupSources) { source in
+                let summary = String(localized: "Documents: \(source.documents.count) · Terms: \(source.vocabulary.count) · Insights: \(source.definitions.count)")
+                Button {
+                    inheritSetup(from: source)
+                } label: {
+                    Text(verbatim: "\(source.displayTitle) · \(summary)")
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 11, weight: .medium))
+                Text("Inherit Setup…")
+                    .font(.system(size: 12, weight: .medium))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(SameWaveColors.tertiaryText)
+            }
+            .foregroundStyle(availableSetupSources.isEmpty ? SameWaveColors.tertiaryText : SameWaveColors.primaryText)
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(SameWaveColors.subtlePillFill)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(SameWaveColors.borderSubtle, lineWidth: 0.75)
+                    )
+            )
+            .accessibilityElement(children: .combine)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .help("Copies documents, vocabulary, and insights. Untouched defaults are replaced; other setup is merged.")
+        .fixedSize()
+        .disabled(availableSetupSources.isEmpty)
+        .accessibilityIdentifier("preparation.inheritSetup")
+    }
+
+    private func inheritanceStatusBanner(_ notice: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(SameWaveColors.success)
+                .padding(.top, 1)
+            Text(notice)
+                .font(.system(size: 12))
+                .foregroundStyle(SameWaveColors.primaryText)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) { inheritanceNotice = nil }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(SameWaveColors.tertiaryText)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "Dismiss"))
+            .accessibilityLabel(String(localized: "Dismiss"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(SameWaveColors.success.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(SameWaveColors.success.opacity(0.22), lineWidth: 0.75)
+                )
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("preparation.inheritanceNotice")
     }
 
     private func cardHeaderIcon(_ systemName: String, color: Color) -> some View {

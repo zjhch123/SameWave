@@ -139,16 +139,19 @@ final class InsightEngine {
         states.contains { $0.key.meetingID == meetingID && ($0.value == .generating || $0.value == .queued) }
     }
 
-    func canGenerateAll(_ record: MeetingRecord) -> Bool {
+    func canGenerateAll(_ record: MeetingRecord, includeSummary: Bool = false) -> Bool {
         let ids = Set(record.definitions.map(\.id))
+        let hasSummaryTarget = includeSummary && record.meetingStatus == .ended
+        let targetIDs = hasSummaryTarget ? ids.union([InsightConfiguration.summary.id]) : ids
         return settings.isEnabled && settings.insightContextTokenBudget != nil
-            && !batchMeetingIDs.contains(record.id) && record.meetingStatus != .draft && !ids.isEmpty
-            && !unsaved.values.contains { $0.input.meetingID == record.id && ids.contains($0.input.configuration.id) }
+            && !batchMeetingIDs.contains(record.id) && record.meetingStatus != .draft && !targetIDs.isEmpty
+            && !unsaved.values.contains { $0.input.meetingID == record.id && targetIDs.contains($0.input.configuration.id) }
     }
 
     func generateAll(record: MeetingRecord, sources: [InsightSource], vocabulary: [String],
-                     elapsedSeconds: TimeInterval, now: Date = .now) {
-        guard canGenerateAll(record), let budget = settings.insightContextTokenBudget else { return }
+                     elapsedSeconds: TimeInterval, includeSummary: Bool = false, now: Date = .now) {
+        guard canGenerateAll(record, includeSummary: includeSummary),
+              let budget = settings.insightContextTokenBudget else { return }
         for (key, input) in Array(inputs) where key.meetingID == record.id && input.kind != .automatic {
             removeRequest(key)
         }
@@ -156,6 +159,20 @@ final class InsightEngine {
             removeRequest(pending.key)
         }
         let provider = providerFactory()
+        if includeSummary && record.meetingStatus == .ended {
+            let summaryInput = makeInput(
+                record: record,
+                configuration: .summary,
+                kind: .summary,
+                sources: sources,
+                vocabulary: vocabulary,
+                elapsedSeconds: elapsedSeconds,
+                contextTokenBudget: budget,
+                now: now
+            )
+            removeRequest(InsightKey(meetingID: record.id, definitionID: InsightConfiguration.summary.id))
+            enqueue(summaryInput, provider: provider)
+        }
         for definition in record.orderedDefinitions {
             let input = makeInput(record: record, configuration: definition.configuration, kind: .manual,
                                   sources: sources, vocabulary: vocabulary, elapsedSeconds: elapsedSeconds,
@@ -174,10 +191,10 @@ final class InsightEngine {
 
     private func removeBatch(_ meetingID: UUID) {
         guard batchMeetingIDs.remove(meetingID) != nil else { return }
-        for pending in queue where pending.key.meetingID == meetingID && pending.input.kind == .manual {
+        for pending in queue where pending.key.meetingID == meetingID && pending.input.kind != .automatic {
             removeRequest(pending.key)
         }
-        for (key, input) in Array(inputs) where key.meetingID == meetingID && input.kind == .manual {
+        for (key, input) in Array(inputs) where key.meetingID == meetingID && input.kind != .automatic {
             removeRequest(key)
         }
     }
@@ -193,8 +210,8 @@ final class InsightEngine {
             dispatch(queue.removeFirst(), now: now)
         }
         batchMeetingIDs = batchMeetingIDs.filter { id in
-            queue.contains { $0.input.meetingID == id && $0.input.kind == .manual }
-                || inputs.values.contains { $0.meetingID == id && $0.kind == .manual }
+            queue.contains { $0.input.meetingID == id && $0.input.kind != .automatic }
+                || inputs.values.contains { $0.meetingID == id && $0.kind != .automatic }
         }
     }
 

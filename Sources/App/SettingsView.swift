@@ -134,6 +134,7 @@ struct SettingsView: View {
     @Environment(SettingsNavigation.self) private var navigation
     @Environment(FloatingSubtitlePanelController.self) private var floatingSubtitles: FloatingSubtitlePanelController?
     @Environment(\.dismiss) private var dismiss
+    @State private var sheetUndoCenter = UndoToastCenter()
 
     var body: some View {
         @Bindable var navigation = navigation
@@ -219,23 +220,47 @@ struct SettingsView: View {
                     )
                 }
                 if navigation.selectedTab == .insights {
-                    DefaultInsightsSettingsView(settings: navigation.defaultInsights)
+                    DefaultInsightsSettingsView(settings: navigation.defaultInsights, undoCenter: sheetUndoCenter)
                 }
                 AISettingsView(controller: navigation.aiController)
                     .opacity(navigation.selectedTab == .ai ? 1 : 0)
                     .disabled(navigation.selectedTab != .ai)
                     .allowsHitTesting(navigation.selectedTab == .ai)
                     .accessibilityHidden(navigation.selectedTab != .ai)
-                VocabularyEditorView(editor: navigation.vocabularyEditor, isEmbeddedInSettings: true)
+                VocabularyEditorView(
+                    editor: navigation.vocabularyEditor,
+                    isEmbeddedInSettings: true,
+                    undoCenter: sheetUndoCenter
+                )
                     .opacity(navigation.selectedTab == .vocabulary ? 1 : 0)
                     // Its focus and keyboard handlers already check the active tab.
                     // Disabling the whole subtree makes every row update on each switch.
                     .allowsHitTesting(navigation.selectedTab == .vocabulary)
                     .accessibilityHidden(navigation.selectedTab != .vocabulary)
+
+                VStack {
+                    Spacer(minLength: 0)
+                    UndoToastView(center: sheetUndoCenter, bindsUndoShortcut: true)
+                        .padding(.bottom, 12)
+                }
+                .allowsHitTesting(sheetUndoCenter.currentToast != nil)
             }
             Divider()
             HStack(spacing: 12) {
                 Spacer(minLength: 0)
+                Button("Close") {
+                    if navigation.selectedTab == .vocabulary,
+                       navigation.vocabularyEditor.editingPhrase != nil {
+                        navigation.vocabularyEditor.cancelEditing()
+                        navigation.vocabularyEditor.focusedField = nil
+                    } else {
+                        dismiss()
+                    }
+                }
+                .keyboardShortcut(.cancelAction)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("settings.done")
@@ -244,6 +269,7 @@ struct SettingsView: View {
         }
         .frame(width: 600, height: 540)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onDisappear { sheetUndoCenter.commitPending() }
         .onExitCommand { dismiss() }
     }
 }
@@ -251,15 +277,160 @@ struct SettingsView: View {
 struct SettingsCommands: Commands {
     let navigation: SettingsNavigation
     let floatingSubtitles: FloatingSubtitlePanelController
+    let coordinator: CaptureCoordinator
+    let aiSettings: AISettings
     @Environment(\.openWindow) private var openWindow
+
+    private var hasActiveTranscript: Bool {
+        if let ended = coordinator.selectedHistoryRecord { return !ended.lines.isEmpty }
+        if coordinator.workspaceRecord?.meetingStatus == .draft { return false }
+        return coordinator.store.hasContent
+    }
+
+    private var hasRefinedToggle: Bool {
+        if let ended = coordinator.selectedHistoryRecord { return ended.hasRefinement }
+        return coordinator.store.hasRefinedSections
+    }
 
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") {
                 openWindow(id: "control")
                 navigation.openSettings()
-            }.keyboardShortcut(",", modifiers: .command)
+            }
+            .keyboardShortcut(",", modifiers: .command)
         }
+
+        CommandGroup(after: .newItem) {
+            Button("New Meeting") {
+                openWindow(id: "control")
+                Task { await coordinator.startNewMeeting() }
+            }
+            .keyboardShortcut("n", modifiers: .command)
+            .disabled(coordinator.sessionState == .recording || coordinator.isTransitioning)
+
+            Divider()
+
+            Button("Export Markdown…") {
+                if let record = coordinator.selectedHistoryRecord {
+                    TranscriptExporter.exportRecord(record)
+                } else if coordinator.store.hasContent {
+                    TranscriptExporter.exportWithPanel(
+                        store: coordinator.store,
+                        showsSourceEcho: coordinator.translateToChinese
+                    )
+                }
+            }
+            .keyboardShortcut("e", modifiers: [.command, .shift])
+            .disabled(coordinator.selectedHistoryRecord == nil && !coordinator.store.hasContent)
+        }
+
+        CommandGroup(after: .textEditing) {
+            Divider()
+            Button("Find in Transcript…") {
+                openWindow(id: "control")
+                coordinator.uiState.openTranscriptSearch()
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            .disabled(!hasActiveTranscript)
+        }
+
+        CommandMenu("Meeting") {
+            Button(
+                !coordinator.isRunning
+                    ? String(localized: "Start Recording")
+                    : (coordinator.isPaused ? String(localized: "Resume Recording") : String(localized: "Pause Recording"))
+            ) {
+                Task {
+                    if !coordinator.isRunning {
+                        await coordinator.startGlobal()
+                    } else if coordinator.isPaused {
+                        await coordinator.resume()
+                    } else {
+                        await coordinator.pause()
+                    }
+                }
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(
+                coordinator.isTransitioning
+                    || (!coordinator.isRunning && coordinator.workspaceRecord?.meetingStatus == .ended)
+                    || (coordinator.isRunning && !coordinator.sessionState.acceptsCaptureControls)
+            )
+
+            Button("Finish Recording") {
+                Task { await coordinator.stop() }
+            }
+            .keyboardShortcut(".", modifiers: [.command, .shift])
+            .disabled(!coordinator.isRunning || coordinator.isTransitioning)
+
+            Divider()
+
+            Button("Meeting Setup…") {
+                openWindow(id: "control")
+                coordinator.uiState.isMeetingSetupPresented = true
+            }
+            .keyboardShortcut("p", modifiers: [.command, .shift])
+            .disabled(coordinator.workspaceRecord == nil || coordinator.workspaceRecord?.meetingStatus == .draft)
+
+            Button("Switch Refined / Original") {
+                if coordinator.selectedHistoryRecord != nil {
+                    coordinator.uiState.showEndedRefined.toggle()
+                } else {
+                    coordinator.showLiveRefined.toggle()
+                }
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
+            .disabled(!hasRefinedToggle)
+
+            Divider()
+
+            Button("Add Insight…") {
+                openWindow(id: "control")
+                coordinator.uiState.revealInspector()
+                coordinator.uiState.isAddInsightPresented = true
+            }
+            .keyboardShortcut("a", modifiers: [.command, .shift])
+            .disabled(coordinator.workspaceRecord == nil || coordinator.history == nil)
+
+            if aiSettings.isEnabled {
+                Button("Generate Insights") {
+                    openWindow(id: "control")
+                    coordinator.uiState.revealInspector()
+                    coordinator.generatePrimaryInsights()
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                .disabled(!aiSettings.isAvailable || !hasActiveTranscript || coordinator.workspaceRecord?.meetingStatus == .draft)
+
+                Button("Refine Transcript") {
+                    if let record = coordinator.selectedHistoryRecord, aiSettings.isAvailable {
+                        let hasUnrefined = record.lines.contains { $0.refinedSource == nil && !$0.sourceText.trimmed.isEmpty }
+                        coordinator.refinement(for: record, settings: aiSettings)?
+                            .start(forceAll: record.hasRefinement && !hasUnrefined)
+                    }
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(
+                    !aiSettings.isAvailable
+                        || coordinator.selectedHistoryRecord == nil
+                        || coordinator.selectedHistoryRecord?.lines.isEmpty == true
+                        || (coordinator.selectedHistoryRecord.map { coordinator.refinements[$0.id]?.isRefining == true } ?? false)
+                )
+            }
+        }
+
+        CommandGroup(after: .sidebar) {
+            Button(coordinator.uiState.sidebarOpen ? "Hide Sidebar" : "Show Sidebar") {
+                coordinator.uiState.sidebarOpen.toggle()
+            }
+            .keyboardShortcut("s", modifiers: [.command, .option])
+
+            Button("Toggle AI Insights") {
+                coordinator.uiState.toggleInspector()
+            }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+        }
+
         CommandMenu("Subtitles") {
             Button(floatingSubtitles.isVisible ? "Hide Floating Subtitles" : "Show Floating Subtitles") {
                 floatingSubtitles.toggle()

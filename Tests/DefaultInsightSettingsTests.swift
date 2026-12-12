@@ -17,14 +17,18 @@ final class DefaultInsightSettingsTests: XCTestCase {
             insightTemplates: reopened.templatesForNewMeeting())
         XCTAssertEqual(record.orderedDefinitions.map(\.title), reopened.templates.map(\.title))
         XCTAssertEqual(record.orderedDefinitions.map(\.orderIndex), [0, 1])
-        var removal = InsightRemovalState()
-        removal.request(added)
-        XCTAssertEqual(reopened.templates.count, 2)
-        removal.cancel()
+        let undoCenter = UndoToastCenter()
+        let removed = try XCTUnwrap(try reopened.removeWithSnapshot(id: added.id))
+        undoCenter.enqueue(
+            message: String(localized: "Removed default insight"),
+            duration: 10,
+            onUndo: { try? reopened.restore(removed.template, at: removed.index) }
+        )
+        XCTAssertEqual(DefaultInsightSettings(defaults: defaults).templates.count, 1)
+        XCTAssertTrue(undoCenter.undo())
         XCTAssertEqual(DefaultInsightSettings(defaults: defaults).templates.count, 2)
-        removal.request(added)
-        try removal.confirm { try reopened.remove(id: $0.id) }
-        XCTAssertNil(removal.pending)
+        XCTAssertEqual(DefaultInsightSettings(defaults: defaults).templates.first?.id, added.id)
+        try reopened.remove(id: added.id)
         XCTAssertEqual(DefaultInsightSettings(defaults: defaults).templates.count, 1)
         XCTAssertEqual(record.definitions.count, 2)
     }

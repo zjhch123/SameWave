@@ -12,6 +12,12 @@ struct CaptionsView: View {
     var hideSourceEcho: Bool = false
     /// True when Live Auto-Refine polished text should be preferred for completed sections.
     var preferRefined: Bool = false
+    /// Active audio source mode shown as a quick badge in the listening empty state.
+    var audioSource: AudioSourceMode? = nil
+    var canSwitchAudioSource: Bool = false
+    var onSelectAudioSource: ((AudioSourceMode) -> Void)? = nil
+    /// Optional inline `⌘F` search state for live transcript filtering & jump-to-match.
+    var searchState: TranscriptSearchState? = nil
 
     // Adaptive macOS 26 Light & Dark tokens delegated to SameWaveColors.
     static let bg          = SameWaveColors.canvas
@@ -39,7 +45,7 @@ struct CaptionsView: View {
     @State private var followsLatestCaption = true
     @State private var isUserScrolling = false
     @State private var pendingFollow = true
-    @State private var scrollPosition = ScrollPosition(edge: .bottom)
+    @State private var scrollPosition = ScrollPosition()
 
     private struct ScrollMetrics: Equatable {
         let contentHeight: CGFloat
@@ -61,7 +67,36 @@ struct CaptionsView: View {
     }
 
     private var transcriptScroll: some View {
-        ZStack(alignment: .bottomTrailing) {
+        let searchQuery = searchState?.query ?? ""
+        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchedIDs: [Int]
+        if !trimmedQuery.isEmpty {
+            let visibleParagraphs = store.paragraphLayout.paragraphs.compactMap { paragraph -> (id: Int, text: String)? in
+                let sections = paragraph.sectionIDs.compactMap { store.section(id: $0) }
+                guard SubtitleParagraphText.hasVisibleContent(
+                    sections: sections,
+                    showEnglish: true,
+                    showChinese: !hideSourceEcho,
+                    preferRefined: preferRefined
+                ) else { return nil }
+                let text = sections.map { section in
+                    let src = preferRefined ? (section.refinedSource ?? section.sourceText) : section.sourceText
+                    let tgt = preferRefined ? (section.refinedTarget ?? section.targetText) : section.targetText
+                    return "\(src) \(tgt)"
+                }.joined(separator: " ")
+                return (id: paragraph.id, text: text)
+            }
+            matchedIDs = TranscriptSearchEngine.matchingParagraphIDs(query: trimmedQuery, in: visibleParagraphs)
+        } else {
+            matchedIDs = []
+        }
+        let activeParagraphID: Int? = {
+            guard !matchedIDs.isEmpty else { return nil }
+            let idx = min(max(0, searchState?.activeIndex ?? 0), matchedIDs.count - 1)
+            return matchedIDs[idx]
+        }()
+
+        return ZStack(alignment: .bottomTrailing) {
             ScrollView(.vertical, showsIndicators: true) {
                 LazyVStack(alignment: .leading, spacing: 24) {
                     ForEach(store.paragraphLayout.paragraphs) { paragraph in
@@ -72,23 +107,28 @@ struct CaptionsView: View {
                             showChinese: !hideSourceEcho,
                             preferRefined: preferRefined
                         ) {
-                            CaptionParagraphRow(speaker: paragraph.speaker,
-                                                sections: sections,
-                                                hideSourceEcho: hideSourceEcho,
-                                                preferRefined: preferRefined)
+                            CaptionParagraphRow(
+                                speaker: paragraph.speaker,
+                                sections: sections,
+                                hideSourceEcho: hideSourceEcho,
+                                preferRefined: preferRefined,
+                                searchQuery: trimmedQuery,
+                                isActiveSearchMatch: paragraph.id == activeParagraphID
+                            )
                         }
                     }
                 }
                 .frame(maxWidth: 800)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 40)
-                .padding(.top, 24)
+                .padding(.top, 32)
                 .padding(.bottom, 16)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Self.bg)
+            .clipped()
             .scrollPosition($scrollPosition)
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(followsLatestCaption ? .bottom : nil, for: .initialOffset)
             .onScrollPhaseChange { _, phase in
                 isUserScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
                 if isUserScrolling { pendingFollow = false }
@@ -100,16 +140,22 @@ struct CaptionsView: View {
             } action: { old, new in
                 if isUserScrolling {
                     followsLatestCaption = new.isNearBottom
+                    if !new.isNearBottom { scrollPosition = ScrollPosition() }
                 } else if old.contentHeight != new.contentHeight || old.viewportHeight != new.viewportHeight {
                     if followsLatestCaption {
                         pendingFollow = true
                         scrollPosition.scrollTo(edge: .bottom)
                     }
                 } else if pendingFollow {
-                    if new.isNearBottom { pendingFollow = false }
-                    else { scrollPosition.scrollTo(edge: .bottom) }
+                    if new.isNearBottom {
+                        pendingFollow = false
+                        scrollPosition = ScrollPosition()
+                    } else {
+                        scrollPosition.scrollTo(edge: .bottom)
+                    }
                 } else {
                     followsLatestCaption = new.isNearBottom
+                    if !new.isNearBottom { scrollPosition = ScrollPosition() }
                 }
             }
 
@@ -136,6 +182,14 @@ struct CaptionsView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
         }
+        .onChange(of: matchedIDs.count, initial: true) { _, count in
+            searchState?.syncMatchCount(count)
+        }
+        .onChange(of: activeParagraphID) { _, id in
+            guard let id else { return }
+            followsLatestCaption = false
+            scrollPosition.scrollTo(id: id, anchor: .center)
+        }
     }
 
     private var emptyState: some View {
@@ -149,11 +203,14 @@ struct CaptionsView: View {
                     .foregroundStyle(isListening ? Self.accent : Self.meta)
             }
             if isListening {
-                Text(statusMessage.isEmpty ? String(localized: "Listening…") : statusMessage)
+                Text(statusMessage.isEmpty ? String(localized: "Listening for speech…") : statusMessage)
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Self.muted)
+                    .foregroundStyle(Self.primaryTextOrMuted)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 40)
+                if let audioSource {
+                    audioSourceBadge(audioSource)
+                }
             } else {
                 Text(String(localized: "Click Start below to begin live captions"))
                     .font(.system(size: 15, weight: .medium))
@@ -167,6 +224,59 @@ struct CaptionsView: View {
                 }
             }
         }
+        .onAppear { searchState?.syncMatchCount(0) }
+    }
+
+    private static var primaryTextOrMuted: Color { SameWaveColors.primaryText }
+
+    @ViewBuilder
+    private func audioSourceBadge(_ source: AudioSourceMode) -> some View {
+        if let onSelectAudioSource {
+            Menu {
+                ForEach(AudioSourceMode.allCases) { mode in
+                    Button {
+                        onSelectAudioSource(mode)
+                    } label: {
+                        Label(mode.localizedLabel, systemImage: mode.symbolName)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(SameWaveColors.success)
+                        .frame(width: 6, height: 6)
+                    Image(systemName: source.symbolName)
+                        .font(.system(size: 11, weight: .medium))
+                    Text(source.localizedLabel)
+                        .font(.system(size: 12, weight: .medium))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(SameWaveColors.tertiaryText)
+                }
+                .foregroundStyle(SameWaveColors.secondaryText)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    Capsule()
+                        .fill(SameWaveColors.cardSurface)
+                        .overlay(Capsule().strokeBorder(SameWaveColors.borderSubtle, lineWidth: 1))
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .disabled(!canSwitchAudioSource)
+            .accessibilityIdentifier("captions.audioSourceBadge")
+        } else {
+            HStack(spacing: 6) {
+                Circle().fill(SameWaveColors.success).frame(width: 6, height: 6)
+                Image(systemName: source.symbolName).font(.system(size: 11, weight: .medium))
+                Text(source.localizedLabel).font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(SameWaveColors.secondaryText)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(SameWaveColors.subtlePillFill))
+        }
     }
 
 }
@@ -176,6 +286,8 @@ struct CaptionParagraphRow: View {
     let sections: [Section]
     let hideSourceEcho: Bool
     var preferRefined: Bool = false
+    var searchQuery: String = ""
+    var isActiveSearchMatch: Bool = false
 
     static func isUnrecoveredFailure(_ section: Section, preferRefined: Bool) -> Bool {
         guard section.translationState == .failed else { return false }
@@ -229,8 +341,8 @@ struct CaptionParagraphRow: View {
             Self.isUnrecoveredFailure($0, preferRefined: preferRefined)
                 && !SubtitleParagraphText.hasVisibleChinese(section: $0, preferRefined: preferRefined)
         }
-        let chinese = hideSourceEcho ? AttributedString() : chineseAttributed
-        let english = englishAttributed
+        let chinese = hideSourceEcho ? AttributedString() : highlightMatches(in: chineseAttributed)
+        let english = highlightMatches(in: englishAttributed)
         let hasChinese = !chinese.characters.isEmpty
         let hasEnglish = !english.characters.isEmpty
 
@@ -298,5 +410,19 @@ struct CaptionParagraphRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .transaction { $0.animation = nil }
         }
+    }
+
+    private func highlightMatches(in source: AttributedString) -> AttributedString {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !source.characters.isEmpty else { return source }
+        var output = source
+        let highlight = isActiveSearchMatch ? SameWaveColors.searchActiveMatchFill : SameWaveColors.searchMatchFill
+        var searchStart = output.startIndex
+        while searchStart < output.endIndex,
+              let range = output[searchStart..<output.endIndex].range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive]) {
+            output[range].backgroundColor = highlight
+            searchStart = range.upperBound
+        }
+        return output
     }
 }

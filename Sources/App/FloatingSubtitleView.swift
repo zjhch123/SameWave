@@ -141,7 +141,7 @@ struct FloatingSubtitleView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 9, weight: .semibold))
-                        Text("Locked · ⌘⇧L")
+                        Text("Locked")
                             .font(.system(size: 10, weight: .semibold))
                     }
                     .foregroundStyle(Color.white.opacity(0.84))
@@ -366,7 +366,7 @@ struct FloatingSubtitleView: View {
                     )
                 }
 
-                overlayIconButton("lock.fill", help: String(localized: "Lock Click-Through (⌘⇧L to Unlock)")) {
+                overlayIconButton("lock.fill", help: String(localized: "Lock Click-Through")) {
                     onLockClickThrough()
                 }
                 .accessibilityIdentifier("floating.lock")

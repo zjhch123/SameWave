@@ -5,15 +5,97 @@ struct HistoryDetailView: View {
     let record: MeetingRecord
     var showRefined: Bool = false
     var paragraphConfig: AcousticParagraphConfig = AcousticParagraphConfig()
+    var searchState: TranscriptSearchState? = nil
+    var onNewMeeting: (() -> Void)? = nil
+    var onDeleteMeeting: (() -> Void)? = nil
 
     var body: some View {
-        let transcript = HistoryTranscript(
-            record: record,
-            showRefined: showRefined,
-            paragraphConfig: paragraphConfig
-        )
-        HistoryTranscriptView(text: transcript.attributedText(hideSourceEcho: !record.showsSourceEcho))
+        let isEmpty = record.lines.isEmpty
+        let baseText: NSAttributedString = {
+            guard !isEmpty else { return NSAttributedString(string: "") }
+            let transcript = HistoryTranscript(
+                record: record,
+                showRefined: showRefined,
+                paragraphConfig: paragraphConfig
+            )
+            return transcript.attributedText(hideSourceEcho: !record.showsSourceEcho)
+        }()
+        let query = isEmpty ? "" : (searchState?.query ?? "")
+        let matchRanges = TranscriptSearchEngine.matchRanges(query: query, in: baseText.string)
+        let clampedIndex = matchRanges.isEmpty
+            ? 0
+            : min(max(0, searchState?.activeIndex ?? 0), matchRanges.count - 1)
+        let highlighted = matchRanges.isEmpty
+            ? baseText
+            : TranscriptSearchEngine.applyHighlights(to: baseText, ranges: matchRanges, activeIndex: clampedIndex)
+        let activeRange = matchRanges.indices.contains(clampedIndex) ? matchRanges[clampedIndex] : nil
+
+        ZStack {
+            HistoryTranscriptView(
+                text: highlighted,
+                activeMatchRange: activeRange,
+                searchScrollToken: clampedIndex
+            )
             .background(CaptionsView.bg)
+            .opacity(isEmpty ? 0 : 1)
+            .allowsHitTesting(!isEmpty)
+
+            if isEmpty {
+                emptyTranscriptView
+            }
+        }
+        .onChange(of: matchRanges.count, initial: true) { _, count in
+            searchState?.syncMatchCount(count)
+        }
+    }
+
+    private var emptyTranscriptView: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            ZStack {
+                Circle()
+                    .fill(SameWaveColors.subtlePillFill)
+                    .frame(width: 58, height: 58)
+                Image(systemName: "waveform.slash")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(SameWaveColors.tertiaryText)
+            }
+            Text("No Speech Captured")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(SameWaveColors.primaryText)
+            Text("This meeting ended without any recorded transcript.")
+                .font(.system(size: 13))
+                .foregroundStyle(SameWaveColors.secondaryText)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 320)
+            if onNewMeeting != nil || onDeleteMeeting != nil {
+                HStack(spacing: 10) {
+                    if let onNewMeeting {
+                        Button {
+                            onNewMeeting()
+                        } label: {
+                            Label("New Meeting", systemImage: "plus")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
+                    }
+                    if let onDeleteMeeting {
+                        Button(role: .destructive, action: onDeleteMeeting) {
+                            Label("Delete Meeting", systemImage: "trash")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                    }
+                }
+                .padding(.top, 4)
+            }
+            Spacer()
+        }
+        .padding(.bottom, 56)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(CaptionsView.bg)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("history.emptyTranscript")
     }
 }
 
