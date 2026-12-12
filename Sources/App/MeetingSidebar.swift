@@ -11,7 +11,6 @@ struct MeetingSidebar: View {
     @State private var filterText = ""
     @State private var creationError: String?
     @FocusState private var renameFieldFocused: Bool
-    @Environment(SettingsNavigation.self) private var settingsNavigation
 
     private var visibleRecords: [MeetingRecord] {
         records.filter { !coordinator.pendingDeletedRecordIDs.contains($0.id) }
@@ -46,31 +45,6 @@ struct MeetingSidebar: View {
                         .background(Capsule().fill(SameWaveColors.subtlePillFill))
                 }
                 Spacer()
-                Button {
-                    coordinator.uiState.openCommandPalette()
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("⌘K")
-                            .font(.system(size: 10, weight: .medium, design: .rounded))
-                    }
-                    .foregroundStyle(SameWaveColors.tertiaryText)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(SameWaveColors.subtlePillFill)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(SameWaveColors.borderSubtle, lineWidth: 0.75)
-                            )
-                    )
-                }
-                .buttonStyle(.plain)
-                .help(String(localized: "Command Palette (⌘K)"))
-                .accessibilityLabel(String(localized: "Command Palette"))
-                .accessibilityIdentifier("sidebar.commandPaletteButton")
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
@@ -94,6 +68,7 @@ struct MeetingSidebar: View {
                         .padding(.horizontal, 10)
                         .padding(.bottom, 22)
                     }
+                    .clipped()
 
                     // Soft bottom fade prevents rows from clipping harshly against the footer hairline.
                     LinearGradient(
@@ -106,25 +81,6 @@ struct MeetingSidebar: View {
                 }
             }
             newMeetingButton
-            Rectangle().fill(SameWaveColors.borderSubtle).frame(height: 1)
-            Button { settingsNavigation.openSettings() } label: {
-                HStack(spacing: 8) {
-                    Label("Settings", systemImage: "gearshape")
-                        .font(.system(size: 12.5))
-                    Spacer()
-                    Text("⌘,")
-                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(SameWaveColors.tertiaryText)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(SameWaveColors.secondaryText)
-            .help(String(localized: "Settings (⌘,)"))
-            .accessibilityLabel(String(localized: "Settings"))
-            .accessibilityIdentifier("sidebar.settingsButton")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SameWaveColors.sidebarSurface)
@@ -189,7 +145,7 @@ struct MeetingSidebar: View {
             Text("No meetings yet")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(SameWaveColors.secondaryText)
-            Text("Create a meeting below or press ⌘N.")
+            Text("Start a new meeting below to begin capturing.")
                 .font(.system(size: 11))
                 .foregroundStyle(SameWaveColors.tertiaryText)
                 .multilineTextAlignment(.center)
@@ -224,28 +180,22 @@ struct MeetingSidebar: View {
             Button {
                 createMeeting()
             } label: {
-                HStack(spacing: 6) {
-                    Label("New Meeting", systemImage: "plus.circle.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                    Spacer(minLength: 4)
-                    Text("⌘N")
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
-                        .opacity(0.65)
-                }
-                .foregroundStyle(
-                    activelyRecording ? SameWaveColors.tertiaryText.opacity(0.6) : SameWaveColors.accent
-                )
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(SameWaveColors.accent.opacity(activelyRecording ? 0.04 : 0.11))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(SameWaveColors.accent.opacity(activelyRecording ? 0.0 : 0.18), lineWidth: 0.75)
-                        )
-                )
+                Label("New Meeting", systemImage: "plus.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(
+                        activelyRecording ? SameWaveColors.tertiaryText.opacity(0.6) : SameWaveColors.accent
+                    )
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(SameWaveColors.accent.opacity(activelyRecording ? 0.04 : 0.11))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(SameWaveColors.accent.opacity(activelyRecording ? 0.0 : 0.18), lineWidth: 0.75)
+                            )
+                    )
             }
             .buttonStyle(.plain)
             .disabled(activelyRecording || coordinator.isTransitioning)

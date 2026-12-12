@@ -53,54 +53,24 @@ final class UICraftOverhaulTests: XCTestCase {
         XCTAssertFalse(center.canUndo)
     }
 
-    // MARK: - CommandPaletteMatcher
+    // MARK: - WorkspaceUIState
 
-    func testCommandPaletteFuzzyMatchingAndRanking() {
-        let items: [CommandPaletteItem] = [
-            CommandPaletteItem(
-                id: "new",
-                section: .actions,
-                title: "New Meeting",
-                subtitle: "Create a fresh meeting draft",
-                systemImage: "plus",
-                keywords: ["draft", "create"],
-                actionID: .newMeeting
-            ),
-            CommandPaletteItem(
-                id: "gen",
-                section: .actions,
-                title: "Generate Insights",
-                subtitle: "Analyze meeting summary",
-                systemImage: "sparkles",
-                keywords: ["ai", "summary"],
-                actionID: .generateInsights
-            ),
-            CommandPaletteItem(
-                id: "m1",
-                section: .meetings,
-                title: "Q4 XPay Architecture Review",
-                subtitle: "Today",
-                systemImage: "clock",
-                meetingID: UUID()
-            )
-        ]
+    func testWorkspaceUIStateControlsSearchSidebarAndSheets() {
+        let state = WorkspaceUIState()
+        XCTAssertTrue(state.sidebarOpen)
+        XCTAssertFalse(state.isTranscriptSearchPresented)
+        XCTAssertTrue(state.showEndedRefined)
 
-        // Empty query preserves section order
-        XCTAssertEqual(CommandPaletteMatcher.filter(items, query: "").map(\.id), ["new", "gen", "m1"])
+        state.openTranscriptSearch()
+        XCTAssertTrue(state.isTranscriptSearchPresented)
+        state.transcriptSearch.query = "XPay"
 
-        // Prefix match ranks first
-        XCTAssertEqual(CommandPaletteMatcher.filter(items, query: "gen").map(\.id), ["gen"])
+        state.closeTranscriptSearch()
+        XCTAssertFalse(state.isTranscriptSearchPresented)
+        XCTAssertEqual(state.transcriptSearch.query, "")
 
-        // Subsequence fuzzy match works and ranks exact initials first
-        XCTAssertEqual(CommandPaletteMatcher.filter(items, query: "nm").first?.id, "new")
-        XCTAssertEqual(CommandPaletteMatcher.filter(items, query: "nwm").map(\.id), ["new"])
-        XCTAssertEqual(CommandPaletteMatcher.filter(items, query: "xpay").map(\.id), ["m1"])
-
-        // Keyword match works
-        XCTAssertEqual(CommandPaletteMatcher.filter(items, query: "summary").map(\.id), ["gen"])
-
-        // Unmatched query yields empty state
-        XCTAssertTrue(CommandPaletteMatcher.filter(items, query: "zzzz-no-match").isEmpty)
+        state.sidebarOpen = false
+        XCTAssertFalse(state.sidebarOpen)
     }
 
     // MARK: - TranscriptSearchEngine & State

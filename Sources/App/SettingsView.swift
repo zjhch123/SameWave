@@ -302,12 +302,6 @@ struct SettingsCommands: Commands {
         }
 
         CommandGroup(after: .newItem) {
-            Button("Command Palette…") {
-                openWindow(id: "control")
-                coordinator.uiState.toggleCommandPalette()
-            }
-            .keyboardShortcut("k", modifiers: .command)
-
             Button("New Meeting") {
                 openWindow(id: "control")
                 Task { await coordinator.startNewMeeting() }

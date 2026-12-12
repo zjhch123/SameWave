@@ -80,9 +80,11 @@ struct InsightInspector: View {
         }
         .frame(height: 48)
         .padding(.horizontal, 16)
+        .background(SameWaveColors.inspectorSurface)
         .overlay(alignment: .bottom) {
             Rectangle().fill(SameWaveColors.borderSubtle).frame(height: 1)
         }
+        .zIndex(1)
     }
 
     // MARK: - Content
@@ -180,8 +182,11 @@ struct InsightInspector: View {
                     .accessibilityIdentifier("inspector.archivedButton")
                 }
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 18)
         }
+        .clipped()
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: orderedDefinitions.map(\.id))
     }
 
@@ -525,6 +530,7 @@ private struct ArchivedInsightsSheet: View {
                 }
                 .padding(16)
             }
+            .clipped()
         }
         .frame(width: 480, height: 520)
     }

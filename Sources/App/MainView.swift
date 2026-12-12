@@ -58,23 +58,12 @@ struct MainView: View {
             }
             .allowsHitTesting(coordinator.undoCenter.currentToast != nil)
             .zIndex(15)
-
-            if coordinator.uiState.isCommandPalettePresented {
-                CommandPaletteView(
-                    coordinator: coordinator,
-                    inspectorOpen: $inspectorOpen,
-                    onDismiss: { coordinator.uiState.closeCommandPalette() }
-                )
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
-                .zIndex(20)
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SameWaveColors.canvas)
         .ignoresSafeArea(.container, edges: .top)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: coordinator.uiState.sidebarOpen)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: inspectorOpen)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: coordinator.uiState.isCommandPalettePresented)
         .onChange(of: coordinator.uiState.inspectorToggleToken) { _, _ in
             inspectorOpen.toggle()
         }

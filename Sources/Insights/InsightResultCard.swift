@@ -61,18 +61,21 @@ struct InsightResultCard: View {
             if selection == nil && unsaved.isEmpty {
                 summaryEmptyOrProgressCard
             } else {
-                HStack(alignment: .center, spacing: 6) {
-                    Text(configuration.displayTitle)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(SameWaveColors.secondaryText)
-                    Spacer(minLength: 4)
-                    if case .success(let value)? = selection {
-                        copyButton(for: value)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 4) {
+                        Text(configuration.displayTitle)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(SameWaveColors.secondaryText)
+                        Spacer(minLength: 4)
+                        if case .success(let value)? = selection {
+                            copyButton(for: value)
+                        }
+                        generateButton
                     }
-                    generateButton
+                    if state != nil || automatic { generationStatus(usesSections: true) }
+                    if selectedSnapshot != nil { historyFooter }
                 }
-                if state != nil || automatic { generationStatus(usesSections: true) }
-                if selectedSnapshot != nil { historyFooter }
+                .padding(.bottom, 2)
                 ForEach(unsaved) { value in
                     unsavedBlock(value)
                 }
@@ -138,11 +141,6 @@ struct InsightResultCard: View {
                                 .font(.system(size: 11.5, weight: .semibold))
                             Text(summaryCTATitle)
                                 .font(.system(size: 12.5, weight: .semibold))
-                            if primaryCTA && !isFailed {
-                                Text("⌘⇧G")
-                                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                                    .opacity(0.75)
-                            }
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 7)
@@ -318,27 +316,25 @@ struct InsightResultCard: View {
     @ViewBuilder private var generateButton: some View {
         if let generate {
             Button(action: generate) {
-                if isSummaryConfig {
-                    HStack(spacing: 4) {
+                Group {
+                    if isInProgress {
+                        ProgressView().controlSize(.mini)
+                    } else {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text(isFailed ? String(localized: "Retry") : String(localized: "Regenerate"))
                             .font(.system(size: 11, weight: .medium))
                     }
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
                 }
+                .foregroundStyle(isFailed ? SameWaveColors.danger : SameWaveColors.secondaryText)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
-            .controlSize(.small)
+            .buttonStyle(.plain)
             .disabled(!canGenerate || isInProgress || !unsaved.isEmpty)
-            .opacity(isSummaryConfig || isHovered || isFailed ? 1 : 0.45)
+            .opacity(isSummaryConfig || isHovered || isFailed || isInProgress ? 0.85 : 0.45)
             .help(isFailed ? String(localized: "Retry \(configuration.displayTitle)")
                   : String(localized: "Regenerate \(configuration.displayTitle)"))
-            .accessibilityLabel("Generate \(configuration.displayTitle)")
+            .accessibilityLabel(isFailed ? String(localized: "Retry \(configuration.displayTitle)")
+                                : String(localized: "Regenerate \(configuration.displayTitle)"))
             .accessibilityIdentifier("insight.generate.\(configuration.id)")
         }
     }
@@ -414,7 +410,7 @@ struct InsightResultCard: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity(isHovered || copied ? 1 : 0.3)
+        .opacity(isSummaryConfig || isHovered || copied ? 0.85 : 0.3)
         .help(String(localized: "Copy Insight"))
         .accessibilityLabel("Copy \(configuration.displayTitle)")
         .accessibilityIdentifier("insight.copy.\(configuration.id)")
@@ -615,17 +611,14 @@ struct InsightResultCard: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(historyLabel)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(SameWaveColors.secondaryText)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(SameWaveColors.subtlePillFill))
+                    Text(historyLabel)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(SameWaveColors.secondaryText)
+                        .lineLimit(1)
                 }
-                .menuStyle(.borderlessButton).fixedSize()
+                .menuStyle(.borderlessButton)
+                .controlSize(.small)
+                .fixedSize()
                 .accessibilityLabel("History for \(configuration.displayTitle)")
                 Spacer(minLength: 0)
             }

@@ -544,22 +544,6 @@
         }
       }
     },
-    "Actions": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Actions"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "操作"
-          }
-        }
-      }
-    },
     "Actions for %@": {
       "localizations": {
         "en": {
@@ -1062,22 +1046,6 @@
         }
       }
     },
-    "Auto-Refine": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auto-Refine"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自动润色"
-          }
-        }
-      }
-    },
     "Automatic": {
       "localizations": {
         "en": {
@@ -1154,22 +1122,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "背景不透明度"
-          }
-        }
-      }
-    },
-    "Begin live speech capture and captions": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Begin live speech capture and captions"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开始实时语音采集与字幕显示"
           }
         }
       }
@@ -1318,22 +1270,6 @@
         }
       }
     },
-    "Clean up transcript phrasing and translation with AI": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Clean up transcript phrasing and translation with AI"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用 AI 优化转录表达与翻译"
-          }
-        }
-      }
-    },
     "Clear Filter": {
       "localizations": {
         "en": {
@@ -1446,54 +1382,6 @@
         }
       }
     },
-    "Command Palette": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Command Palette"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "命令面板"
-          }
-        }
-      }
-    },
-    "Command Palette (⌘K)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Command Palette (⌘K)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "命令面板 (⌘K)"
-          }
-        }
-      }
-    },
-    "Command Palette…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Command Palette…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "命令面板…"
-          }
-        }
-      }
-    },
     "Configure AI Services": {
       "localizations": {
         "en": {
@@ -1538,22 +1426,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先配置 AI 服务以生成洞察。"
-          }
-        }
-      }
-    },
-    "Configure language, models, AI services, and defaults": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Configure language, models, AI services, and defaults"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "配置语言、模型、AI 服务与默认项"
           }
         }
       }
@@ -1618,22 +1490,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "上下文精校识别（Qwen3-ASR 1.7B）"
-          }
-        }
-      }
-    },
-    "Continue capturing live captions": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Continue capturing live captions"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "继续采集实时字幕"
           }
         }
       }
@@ -2166,54 +2022,6 @@
         }
       }
     },
-    "Create a custom insight prompt for this meeting": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create a custom insight prompt for this meeting"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "为此会议创建自定义洞察提示"
-          }
-        }
-      }
-    },
-    "Create a fresh meeting draft": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create a fresh meeting draft"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "创建一个新的会议草稿"
-          }
-        }
-      }
-    },
-    "Create a meeting below or press ⌘N.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Create a meeting below or press ⌘N."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在下方新建会议，或按 ⌘N。"
-          }
-        }
-      }
-    },
     "Custom (OpenAI Compatible)": {
       "localizations": {
         "en": {
@@ -2664,22 +2472,6 @@
         }
       }
     },
-    "Edit title, context documents, vocabulary, and insights": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Edit title, context documents, vocabulary, and insights"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "编辑标题、上下文文档、词汇和洞察"
-          }
-        }
-      }
-    },
     "Enable AI Services": {
       "localizations": {
         "en": {
@@ -2724,22 +2516,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "结束会议"
-          }
-        }
-      }
-    },
-    "End and save the current meeting": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "End and save the current meeting"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "结束并保存当前会议"
           }
         }
       }
@@ -2948,22 +2724,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "导出失败"
-          }
-        }
-      }
-    },
-    "Export Markdown": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Export Markdown"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "导出 Markdown"
           }
         }
       }
@@ -3684,22 +3444,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "收起"
-          }
-        }
-      }
-    },
-    "Hide AI Insights": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hide AI Insights"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "隐藏 AI 洞察"
           }
         }
       }
@@ -4696,22 +4440,6 @@
         }
       }
     },
-    "Lock Floating Subtitles": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Lock Floating Subtitles"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "锁定悬浮字幕"
-          }
-        }
-      }
-    },
     "Lock Floating Subtitles (Click-Through)": {
       "localizations": {
         "en": {
@@ -5368,22 +5096,6 @@
         }
       }
     },
-    "Navigate": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Navigate"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换"
-          }
-        }
-      }
-    },
     "Network request failed: %@": {
       "localizations": {
         "en": {
@@ -5572,22 +5284,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "尚未选择 Markdown 文件。"
-          }
-        }
-      }
-    },
-    "No Matching Commands or Meetings": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No Matching Commands or Meetings"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未找到匹配的命令或会议"
           }
         }
       }
@@ -6050,22 +5746,6 @@
         }
       }
     },
-    "Open Meeting Setup": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Meeting Setup"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开会议准备"
-          }
-        }
-      }
-    },
     "Open ModelScope": {
       "localizations": {
         "en": {
@@ -6112,22 +5792,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "待解决问题"
-          }
-        }
-      }
-    },
-    "Open Settings": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Settings"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "打开设置"
           }
         }
       }
@@ -6272,22 +5936,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "暂停录制 (⌘⇧R)"
-          }
-        }
-      }
-    },
-    "Pause audio capture": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pause audio capture"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂停音频采集"
           }
         }
       }
@@ -6708,22 +6356,6 @@
         }
       }
     },
-    "Refine": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Refine"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "润色"
-          }
-        }
-      }
-    },
     "Refine Again": {
       "localizations": {
         "en": {
@@ -7060,22 +6692,6 @@
         }
       }
     },
-    "Restore the last removed item": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restore the last removed item"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "恢复最近移除的项目"
-          }
-        }
-      }
-    },
     "Restored \"%@\"": {
       "localizations": {
         "en": {
@@ -7300,22 +6916,6 @@
         }
       }
     },
-    "Run summary and configured custom insights": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Run summary and configured custom insights"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "生成会议摘要与已配置的自定义洞察"
-          }
-        }
-      }
-    },
     "Running on 127.0.0.1:%lld (%@)": {
       "localizations": {
         "en": {
@@ -7363,22 +6963,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先保存或丢弃建议，再重新提取"
-          }
-        }
-      }
-    },
-    "Save transcript and insights as a Markdown file": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save transcript and insights as a Markdown file"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "将转录与洞察导出为 Markdown 文件"
           }
         }
       }
@@ -7507,22 +7091,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已保存词汇会立即应用于实时识别与翻译，也会在开始或恢复时生效。"
-          }
-        }
-      }
-    },
-    "Search lines and jump between matches": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search lines and jump between matches"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索转录内容并跳转到匹配位置"
           }
         }
       }
@@ -7747,22 +7315,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "只能向另一个尚未开始的会议继承配置。"
-          }
-        }
-      }
-    },
-    "Show AI Insights": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show AI Insights"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "显示 AI 洞察"
           }
         }
       }
@@ -8135,18 +7687,34 @@
         }
       }
     },
-    "Start a new meeting to capture live captions, or press ⌘K to open the Command Palette.": {
+    "Start a new meeting below to begin capturing.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Start a new meeting to capture live captions, or press ⌘K to open the Command Palette."
+            "value": "Start a new meeting below to begin capturing."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "新建会议以开始实时字幕，或按 ⌘K 打开命令面板。"
+            "value": "在下方新建会议以开始捕获。"
+          }
+        }
+      }
+    },
+    "Start a new meeting to capture live captions.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start a new meeting to capture live captions."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建会议以开始实时字幕。"
           }
         }
       }
@@ -8953,6 +8521,22 @@
         }
       }
     },
+    "Toggle Sidebar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle Sidebar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换侧边栏"
+          }
+        }
+      }
+    },
     "Toggle Sidebar (⌘⌥S)": {
       "localizations": {
         "en": {
@@ -8965,54 +8549,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换侧边栏 (⌘⌥S)"
-          }
-        }
-      }
-    },
-    "Toggle between refined and raw transcript text": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Toggle between refined and raw transcript text"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在 AI 润色稿与原始转录之间切换"
-          }
-        }
-      }
-    },
-    "Toggle click-through lock on floating subtitles": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Toggle click-through lock on floating subtitles"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换悬浮字幕的点击穿透锁定"
-          }
-        }
-      }
-    },
-    "Toggle the translucent caption overlay": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Toggle the translucent caption overlay"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换半透明悬浮字幕窗口"
           }
         }
       }
@@ -9131,22 +8667,6 @@
         }
       }
     },
-    "Try another keyword or clear your search.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Try another keyword or clear your search."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请尝试其他关键词或清除搜索。"
-          }
-        }
-      }
-    },
     "Turning off stops AI tasks and keeps your configuration.": {
       "localizations": {
         "en": {
@@ -9175,22 +8695,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "双阶段高精度（Parakeet v3 + Qwen3-ASR 1.7B）"
-          }
-        }
-      }
-    },
-    "Type a command or jump to a meeting…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Type a command or jump to a meeting…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "输入命令或搜索会议…"
           }
         }
       }
@@ -9239,22 +8743,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "撤销 (⌘Z)"
-          }
-        }
-      }
-    },
-    "Undo: %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Undo: %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "撤销：%@"
           }
         }
       }
@@ -9698,21 +9186,6 @@
       }
     },
     "•": {
-      "shouldTranslate": false
-    },
-    "⌘,": {
-      "shouldTranslate": false
-    },
-    "⌘K": {
-      "shouldTranslate": false
-    },
-    "⌘N": {
-      "shouldTranslate": false
-    },
-    "⌘Z": {
-      "shouldTranslate": false
-    },
-    "⌘⇧G": {
       "shouldTranslate": false
     }
   },

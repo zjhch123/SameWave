@@ -70,20 +70,25 @@ final class MainViewRenderingTests: XCTestCase {
                     .environment(ai).environment(navigation).modelContainer(history.container),
                     size: NSSize(width: 1160, height: 800), name: "issues-main-ai-\(enabled)-\(theme)-\(suffix)",
                     expectedLabels: ["Saved refined transcript.", "Saved analysis stays readable."]
-                        + [String(localized: "Settings"), String(localized: "Original"), String(localized: "Refined")],
+                        + [String(localized: "Original"), String(localized: "Refined")],
                     absentLabels: (enabled ? [] : ["Generate", "Refresh", "Enable AI Services", "Configure AI Services", "生成", "刷新", "启用 AI 服务", "配置 AI 服务"])
-                        + ["Add an insight in Meeting Preparation.", "No content yet."],
+                        + ["Add an insight in Meeting Preparation.", "No content yet.", "⌘N", "⌘,", "⌘K", "⌘⇧G", "⌘Z"],
                     appearance: appearance,
-                    expectedAccessibilityIDs: ["sidebar.settingsButton", "inspector.addInsightButton"] + (enabled ? generationIDs : []),
-                    absentAccessibilityIDs: ["inspector.aiSettingsButton"] + (enabled ? [] : generationIDs))
+                    expectedAccessibilityIDs: ["Settings", "stage.setupButton", "stage.exportButton", "stage.findButton",
+                                               "stage.inspectorToggle", "inspector.addInsightButton"] + (enabled ? generationIDs : []),
+                    absentAccessibilityIDs: ["sidebar.settingsButton", "inspector.aiSettingsButton", "sidebar.commandPaletteButton"]
+                        + (enabled ? [] : generationIDs))
             }
             defaults.set(false, forKey: "inspectorOpen")
+            coordinator.uiState.sidebarOpen = false
             try await render(MainView(coordinator: coordinator).defaultAppStorage(defaults)
                 .environment(ai).environment(navigation).modelContainer(history.container),
                 size: NSSize(width: 1000, height: 640), name: "issues-collapsed-\(theme)-\(suffix)",
-                expectedLabels: chinese ? ["设置", "Saved refined transcript."] : ["Settings", "Saved refined transcript."],
-                absentLabels: ["Custom Insights", "自定义洞察"], appearance: appearance,
-                expectedAccessibilityIDs: ["sidebar.settingsButton"])
+                expectedLabels: ["Saved refined transcript."],
+                absentLabels: ["Custom Insights", "自定义洞察", "⌘N", "⌘,", "⌘K"], appearance: appearance,
+                expectedAccessibilityIDs: ["Settings", "stage.sidebarToggle", "stage.inspectorToggle"],
+                absentAccessibilityIDs: ["sidebar.settingsButton", "inspector.aiSettingsButton"])
+            coordinator.uiState.sidebarOpen = true
             try await render(MeetingPreparationView(record: draft, history: history,
                 editor: coordinator.vocabularyEditor(for: draft, settings: ai), onDone: {})
                 .environment(navigation), size: NSSize(width: 620, height: 900),
@@ -124,8 +129,19 @@ final class MainViewRenderingTests: XCTestCase {
         try await render(MeetingSidebar(coordinator: emptyCoordinator, selectedRecord: .constant(nil))
             .environment(navigation).modelContainer(emptyHistory.container),
             size: NSSize(width: 240, height: 400), name: "issues-empty-sidebar-\(suffix)",
-            expectedLabels: [String(localized: "Settings"), String(localized: "No meetings yet")],
-            expectedAccessibilityIDs: ["sidebar.settingsButton"])
+            expectedLabels: [String(localized: "No meetings yet"), String(localized: "New Meeting")],
+            absentLabels: [String(localized: "Settings"), "⌘N", "⌘,", "⌘K"],
+            absentAccessibilityIDs: ["sidebar.settingsButton", "sidebar.commandPaletteButton"])
+        defaults.set(false, forKey: "inspectorOpen")
+        emptyCoordinator.uiState.sidebarOpen = false
+        try await render(MainView(coordinator: emptyCoordinator).defaultAppStorage(defaults)
+            .environment(ai).environment(navigation).modelContainer(emptyHistory.container),
+            size: NSSize(width: 960, height: 600), name: "issues-empty-main-collapsed-\(suffix)",
+            expectedLabels: [String(localized: "New Meeting")],
+            absentLabels: ["⌘N", "⌘,", "⌘K"],
+            expectedAccessibilityIDs: ["Settings", "stage.sidebarToggle", "stage.inspectorToggle"],
+            absentAccessibilityIDs: ["sidebar.settingsButton", "inspector.aiSettingsButton"])
+        emptyCoordinator.uiState.sidebarOpen = true
         ai.isEnabled = true
         ai.selectedProviderID = "custom"
         ai.customAPIAddress = ""
@@ -1335,7 +1351,6 @@ final class MainViewRenderingTests: XCTestCase {
             // (a) Ended meeting with ungenerated insights (Light + Dark)
             await coordinator.openHistory(ungeneratedEnded)
             coordinator.uiState.closeTranscriptSearch()
-            coordinator.uiState.closeCommandPalette()
             try await dumpAudit(mainView, size: mainSize, filename: "audit-ended-ungenerated-\(tag)-\(localeTag).png", appearance: appName)
 
             // Live captions workspace
@@ -1377,17 +1392,21 @@ final class MainViewRenderingTests: XCTestCase {
             navigation.vocabularyEditor.isAddingTerms = false
         }
 
-        // (b) Ended meeting with populated insights + ⌘F transcript search bar (Light)
+        // (b) Ended meeting with populated insights + ⌘F transcript search bar (Light + Dark)
         await coordinator.openHistory(ended)
         coordinator.uiState.openTranscriptSearch()
         coordinator.uiState.transcriptSearch.query = "XPay"
         try await dumpAudit(mainView, size: mainSize, filename: "audit-ended-populated-search-light-\(localeTag).png", appearance: .aqua)
+        try await dumpAudit(mainView, size: mainSize, filename: "audit-ended-populated-search-dark-\(localeTag).png", appearance: .darkAqua)
         coordinator.uiState.closeTranscriptSearch()
 
-        // (c) ⌘K Command Palette open (Dark)
-        coordinator.uiState.openCommandPalette()
-        try await dumpAudit(mainView, size: mainSize, filename: "audit-command-palette-dark-\(localeTag).png", appearance: .darkAqua)
-        coordinator.uiState.closeCommandPalette()
+        // (c) Both sidebars collapsed (verifies far-right single Settings button remains accessible)
+        defaults.set(false, forKey: "inspectorOpen")
+        coordinator.uiState.sidebarOpen = false
+        try await dumpAudit(mainView, size: mainSize, filename: "audit-both-collapsed-light-\(localeTag).png", appearance: .aqua)
+        try await dumpAudit(mainView, size: mainSize, filename: "audit-both-collapsed-dark-\(localeTag).png", appearance: .darkAqua)
+        coordinator.uiState.sidebarOpen = true
+        defaults.set(true, forKey: "inspectorOpen")
 
         // (d) Undo Toast visible after optimistic delete (Light)
         // Drain prior window's asynchronous onDisappear before triggering optimistic delete.
@@ -1513,9 +1532,14 @@ final class MainViewRenderingTests: XCTestCase {
                 return (element.accessibilityIdentifier().map { [$0] } ?? [])
                     + (element.accessibilityChildren() ?? []).flatMap { identifiers($0) }
             }
-            let ids = Set(identifiers(window) + identifiers(host))
+            let allIDs = identifiers(window) + identifiers(host)
+            let ids = Set(allIDs)
             for id in expectedAccessibilityIDs { XCTAssertTrue(ids.contains(id), "Missing native accessible control \(id) in \(ids)") }
             for id in absentAccessibilityIDs { XCTAssertFalse(ids.contains(id), "Unexpected native accessible control \(id)") }
+            if expectedAccessibilityIDs.contains("Settings") {
+                XCTAssertEqual(allIDs.filter { $0 == "Settings" }.count, 1,
+                               "Main window must expose exactly one Settings entry")
+            }
         }
         if !expectedLabels.isEmpty || !absentLabels.isEmpty {
             // OCR normalizes typographic spaces and reports wrapped labels as separate lines.

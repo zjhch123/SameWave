@@ -114,17 +114,12 @@ struct UndoToastView: View {
                         Button {
                             center.undo()
                         } label: {
-                            HStack(spacing: 5) {
-                                Text("Undo")
-                                    .font(.system(size: 12, weight: .semibold))
-                                Text("⌘Z")
-                                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                                    .opacity(0.75)
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(SameWaveColors.accent))
+                            Text("Undo")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(SameWaveColors.accent))
                         }
                         .buttonStyle(.plain)
                         .help(String(localized: "Undo (⌘Z)"))

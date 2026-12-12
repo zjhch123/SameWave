@@ -126,6 +126,7 @@ struct CaptionsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Self.bg)
+            .clipped()
             .scrollPosition($scrollPosition)
             .defaultScrollAnchor(followsLatestCaption ? .bottom : nil, for: .initialOffset)
             .onScrollPhaseChange { _, phase in

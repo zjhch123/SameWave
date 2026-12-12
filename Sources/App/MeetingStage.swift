@@ -27,9 +27,11 @@ struct MeetingStage: View {
                 canSearchTranscript: canShowTranscriptSearch
             )
             .frame(height: 48)
+            .background(SameWaveColors.canvas)
             .overlay(alignment: .bottom) {
                 Rectangle().fill(SameWaveColors.borderSubtle).frame(height: 1)
             }
+            .zIndex(1)
 
             if let record = selectedRecord,
                let refinement = coordinator.refinements[record.id],
@@ -174,7 +176,7 @@ struct MeetingStage: View {
             Text("No Meetings")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(SameWaveColors.primaryText)
-            Text("Start a new meeting to capture live captions, or press ⌘K to open the Command Palette.")
+            Text("Start a new meeting to capture live captions.")
                 .font(.system(size: 13))
                 .foregroundStyle(SameWaveColors.secondaryText)
                 .multilineTextAlignment(.center)
@@ -187,9 +189,6 @@ struct MeetingStage: View {
                         .font(.system(size: 12, weight: .semibold))
                     Text("New Meeting")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("⌘N")
-                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                        .opacity(0.75)
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16)
@@ -197,6 +196,7 @@ struct MeetingStage: View {
                 .background(Capsule().fill(SameWaveColors.accent))
             }
             .buttonStyle(.plain)
+            .help(String(localized: "New Meeting (⌘N)"))
             .padding(.top, 4)
             .accessibilityIdentifier("stage.emptyNewMeetingButton")
             Spacer()
@@ -213,16 +213,13 @@ private struct StageHeader: View {
     let canSearchTranscript: Bool
     @Environment(AISettings.self) private var aiSettings
     @Environment(SettingsNavigation.self) private var settingsNavigation
-    @State private var headerWidth: CGFloat = 700
-
-    private var showsActionLabels: Bool { headerWidth >= 560 }
-    private var showsExportLabel: Bool { headerWidth >= 700 }
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             if !sidebarOpen { Color.clear.frame(width: 64) }
             iconButton(
                 "sidebar.left",
+                label: String(localized: "Toggle Sidebar"),
                 help: String(localized: "Toggle Sidebar (⌘⌥S)"),
                 active: sidebarOpen
             ) {
@@ -265,6 +262,7 @@ private struct StageHeader: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .fixedSize()
+                    .padding(.trailing, 2)
                 }
 
                 if aiSettings.isEnabled && !record.lines.isEmpty { refineButton(record) }
@@ -272,6 +270,7 @@ private struct StageHeader: View {
                 if canSearchTranscript {
                     iconButton(
                         "magnifyingglass",
+                        label: String(localized: "Find in Transcript"),
                         help: String(localized: "Find in Transcript (⌘F)"),
                         active: coordinator.uiState.isTranscriptSearchPresented
                     ) {
@@ -280,20 +279,18 @@ private struct StageHeader: View {
                     .accessibilityIdentifier("stage.findButton")
                 }
 
-                labeledToolbarButton(
-                    systemName: "slider.horizontal.3",
-                    title: String(localized: "Setup"),
-                    showLabel: showsActionLabels,
+                iconButton(
+                    "slider.horizontal.3",
+                    label: String(localized: "Setup"),
                     help: String(localized: "Meeting Setup (⌘⇧P)")
                 ) {
                     coordinator.uiState.isMeetingSetupPresented = true
                 }
                 .accessibilityIdentifier("stage.setupButton")
 
-                labeledToolbarButton(
-                    systemName: "square.and.arrow.up",
-                    title: String(localized: "Export"),
-                    showLabel: showsExportLabel,
+                iconButton(
+                    "square.and.arrow.up",
+                    label: String(localized: "Export"),
                     help: String(localized: "Export Meeting (⌘⇧E)")
                 ) {
                     TranscriptExporter.exportRecord(record)
@@ -334,19 +331,19 @@ private struct StageHeader: View {
                         .pickerStyle(.segmented)
                         .labelsHidden()
                         .fixedSize()
+                        .padding(.trailing, 2)
                         .accessibilityIdentifier("stage.liveRefinedPicker")
                     }
 
                     if coordinator.canShowLiveRollingRefinementControls {
                         let active = coordinator.engineSettings.liveRollingRefinementEnabled
-                        labeledToolbarButton(
-                            systemName: "wand.and.stars",
-                            title: String(localized: "Auto-Refine"),
-                            showLabel: showsActionLabels,
-                            active: active,
+                        iconButton(
+                            "wand.and.stars",
+                            label: String(localized: "Live Auto-Refine"),
                             help: active
                                 ? String(localized: "Live Auto-Refine: On")
-                                : String(localized: "Live Auto-Refine: Off")
+                                : String(localized: "Live Auto-Refine: Off"),
+                            active: active
                         ) {
                             Task { await coordinator.setLiveRollingRefinementEnabled(!active) }
                         }
@@ -356,6 +353,7 @@ private struct StageHeader: View {
                     if canSearchTranscript {
                         iconButton(
                             "magnifyingglass",
+                            label: String(localized: "Find in Transcript"),
                             help: String(localized: "Find in Transcript (⌘F)"),
                             active: coordinator.uiState.isTranscriptSearchPresented
                         ) {
@@ -364,10 +362,9 @@ private struct StageHeader: View {
                         .accessibilityIdentifier("stage.findButton")
                     }
 
-                    labeledToolbarButton(
-                        systemName: "slider.horizontal.3",
-                        title: String(localized: "Setup"),
-                        showLabel: showsActionLabels,
+                    iconButton(
+                        "slider.horizontal.3",
+                        label: String(localized: "Setup"),
                         help: String(localized: "Meeting Setup (⌘⇧P)")
                     ) {
                         coordinator.uiState.isMeetingSetupPresented = true
@@ -375,10 +372,9 @@ private struct StageHeader: View {
                     .accessibilityIdentifier("stage.setupButton")
 
                     if coordinator.store.hasContent {
-                        labeledToolbarButton(
-                            systemName: "square.and.arrow.up",
-                            title: String(localized: "Export"),
-                            showLabel: showsExportLabel,
+                        iconButton(
+                            "square.and.arrow.up",
+                            label: String(localized: "Export"),
                             help: String(localized: "Export Transcript (⌘⇧E)")
                         ) {
                             TranscriptExporter.exportWithPanel(
@@ -397,17 +393,24 @@ private struct StageHeader: View {
 
             iconButton(
                 "sidebar.right",
+                label: String(localized: "Toggle AI Insights"),
                 help: String(localized: "Toggle AI Insights (⌘⇧I)"),
                 active: inspectorOpen
             ) {
                 inspectorOpen.toggle()
             }
             .accessibilityIdentifier("stage.inspectorToggle")
+
+            iconButton(
+                "gearshape",
+                label: String(localized: "Settings"),
+                help: String(localized: "Settings (⌘,)")
+            ) {
+                settingsNavigation.openSettings()
+            }
+            .accessibilityIdentifier("Settings")
         }
         .padding(.horizontal, 14)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _, width in
-            headerWidth = width
-        }
         .sheet(isPresented: Binding(
             get: { coordinator.uiState.isMeetingSetupPresented },
             set: { coordinator.uiState.isMeetingSetupPresented = $0 }
@@ -511,14 +514,13 @@ private struct StageHeader: View {
             else if record.hasRefinement && !hasUnrefinedLines { String(localized: "Refine Again") }
             else { record.translateToChinese ? String(localized: "Refine Translation") : String(localized: "Refine Transcript") }
         }
-        let shortTitle: String = switch state {
-        case .refining(let done, let total): "\(done)/\(total)"
-        case .error: String(localized: "Retry")
-        case .idle: failed ? String(localized: "Retry") : String(localized: "Refine")
-        }
-        let tint = failed ? SameWaveColors.danger : SameWaveColors.accent
 
-        return Button {
+        return StageRefineButton(
+            isBusy: busy,
+            isFailed: failed,
+            label: accessibilityTitle,
+            help: refinement?.errorMessage ?? refinement?.titleErrorMessage ?? "\(accessibilityTitle) (⌘⇧T)"
+        ) {
             if configured {
                 coordinator.refinement(for: record, settings: aiSettings)?.start(
                     forceAll: record.hasRefinement && !hasUnrefinedLines
@@ -526,103 +528,61 @@ private struct StageHeader: View {
             } else {
                 settingsNavigation.openAISettings()
             }
-        } label: {
-            HStack(spacing: 5) {
-                if busy {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: failed ? "exclamationmark.arrow.circlepath" : "wand.and.stars")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                if showsActionLabels || busy || failed {
-                    Text(shortTitle)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .lineLimit(1)
-                }
-            }
-            .foregroundStyle(tint)
-            .padding(.horizontal, showsActionLabels || busy || failed ? 9 : 7)
-            .frame(height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(tint.opacity(0.11))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(tint.opacity(0.20), lineWidth: 0.75)
-                    )
-            )
         }
-        .buttonStyle(.plain)
-        .help(refinement?.errorMessage ?? refinement?.titleErrorMessage ?? "\(accessibilityTitle) (⌘⇧T)")
-        .accessibilityLabel(accessibilityTitle)
         .accessibilityIdentifier("stage.refineButton")
         .disabled(busy || record.lines.isEmpty)
     }
 
-    private func labeledToolbarButton(
-        systemName: String,
-        title: String,
-        showLabel: Bool,
-        active: Bool = false,
+    private func iconButton(
+        _ systemName: String,
+        label: String,
         help: String,
+        active: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        StageToolbarButton(
-            systemName: systemName,
-            title: title,
-            showLabel: showLabel,
-            active: active,
-            help: help,
-            action: action
-        )
-    }
-
-    private func iconButton(_ systemName: String, help: String, active: Bool = false,
-                            action: @escaping () -> Void) -> some View {
-        StageIconButton(systemName: systemName, help: help, active: active, action: action)
+        StageIconButton(systemName: systemName, label: label, help: help, active: active, action: action)
     }
 }
 
-private struct StageToolbarButton: View {
-    let systemName: String
-    let title: String
-    let showLabel: Bool
-    var active: Bool = false
+private struct StageRefineButton: View {
+    let isBusy: Bool
+    let isFailed: Bool
+    let label: String
     let help: String
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: systemName)
-                    .font(.system(size: 12, weight: .medium))
-                if showLabel {
-                    Text(title)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
+            Group {
+                if isBusy {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: isFailed ? "exclamationmark.arrow.circlepath" : "wand.and.stars")
+                        .font(.system(size: 14, weight: .medium))
                 }
             }
-            .foregroundStyle(active ? SameWaveColors.accent : SameWaveColors.secondaryText)
-            .padding(.horizontal, showLabel ? 8 : 7)
-            .frame(height: 28)
+            .foregroundStyle(isFailed ? SameWaveColors.danger : SameWaveColors.secondaryText)
+            .frame(width: 28, height: 28)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(
-                        active ? SameWaveColors.accent.opacity(0.12)
+                        isFailed ? SameWaveColors.danger.opacity(0.11)
                         : (isHovered ? SameWaveColors.hoverFill : .clear)
                     )
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .help(help)
-        .accessibilityLabel(title)
+        .accessibilityLabel(label)
     }
 }
 
 private struct StageIconButton: View {
     let systemName: String
+    let label: String
     let help: String
     var active: Bool = false
     let action: () -> Void
@@ -636,13 +596,17 @@ private struct StageIconButton: View {
                 .frame(width: 28, height: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(isHovered ? SameWaveColors.hoverFill : .clear)
+                        .fill(
+                            active ? SameWaveColors.accent.opacity(0.11)
+                            : (isHovered ? SameWaveColors.hoverFill : .clear)
+                        )
                 )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .help(help)
-        .accessibilityLabel(help)
+        .accessibilityLabel(label)
     }
 }
 
