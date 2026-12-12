@@ -19,7 +19,11 @@ echo "▶︎ Ensuring local engine dependencies…"
 echo "▶︎ Generating Xcode project…"
 xcodegen generate
 
+echo "▶︎ Clearing app-target incremental intermediates…"
+rm -rf .build/Build/Intermediates.noindex/SameWave.build
+
 echo "▶︎ Building…"
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all \
 xcodebuild -project SameWave.xcodeproj \
   -scheme SameWave -configuration Debug \
   -derivedDataPath .build build \
@@ -29,6 +33,12 @@ APP=".build/Build/Products/Debug/SameWave.app"
 if [ ! -d "$APP" ]; then
   echo "✗ Build failed — app not found."; exit 1
 fi
+
+METALLIB="$APP/Contents/Resources/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib"
+if [ ! -f "$METALLIB" ]; then
+  echo "✗ Build failed — MLX default.metallib missing at $METALLIB"; exit 1
+fi
+echo "▶︎ Verified bundled MLX Metal shader library: $(du -h "$METALLIB" | cut -f1)"
 
 echo "▶︎ Re-signing embedded helpers, dylibs, frameworks, and app with stable identity: $SIGN_ID"
 LLAMA_DIR="$APP/Contents/Helpers/llama"

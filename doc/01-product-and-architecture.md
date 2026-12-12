@@ -25,9 +25,9 @@ App identity, persisted IDs, recognition/translation language values, prompt sou
 | macOS integration | AppKit | Lifecycle, floating `NSPanel` (click-through & all Spaces), save panels, menu bar |
 | System audio | ScreenCaptureKit `SCStream` | All system output except this process (16 kHz mono Float32) |
 | Microphone | AVFoundation `AVAudioEngine` + CoreAudio | System default or user-selected input device with hot switching |
-| Speech recognition & VAD | `SherpaOnnx.xcframework` (Silero VAD + Parakeet-TDT 0.6B v2 int8) | Shared single-instance offline transducer with `VadChunkedASR`, `LocalAgreement-2`, and `modified_beam_search` hotwords via generated `bpe.vocab` |
-| Speaker diarization | `SherpaOnnx.xcframework` (NeMo TitaNet-small) | Online remote speaker clustering (`S1`, `S2`, …) with 1.5 s provisional peek and sliding-window finalization |
-| Live translation | `CTranslate2Bridge.xcframework` (Opus-MT INT8) + bundled `llama-server` (Qwen3.5-2B) | 3-stage draft / Assistant-Prefill incremental commit / final English → Simplified Chinese translation; skipped when translation is off |
+| Speech recognition, AGC & turn detection | `SherpaOnnx.xcframework` (frame-level Silero VAD) + `MLXAudioSTT`/`MLXAudioVAD` (`ParakeetModel` v3 + `Qwen3ASRModel` 1.7B/0.6B + `SmartTurnModel` v3.2) | Frame-causal speech AGC (`CausalSpeechAGC`), lossless 20 s soft-split, Smart Turn v3.2 (`0.40 s` probe / `1.40 s` patience), and serialized Apple Silicon Metal two-pass (or lightweight single-pass) contextual ASR with `< 0.8 s` echo guard |
+| Speaker diarization | `SherpaOnnx.xcframework` (NeMo TitaNet-small) | Online remote speaker clustering (`S1`, `S2`, …) on pre-AGC raw audio (`newSpeakerThreshold = 0.38`, `updateThreshold = 0.55`) with 1.5 s provisional peek and sliding-window finalization |
+| Live translation | `CTranslate2Bridge.xcframework` (Opus-MT INT8) + bundled `llama-server` (`Hy-MT3-7B` / `Hy-MT3-1.8B`) | 3-stage draft / incremental commit / sentence-final `Refine` (or `Continue`) English → Simplified Chinese translation with `--cache-ram 2048` KV caching, `term -> target` glossary mappings, and untranslated-English echo guard; skipped when translation is off |
 | Persistence | SwiftData | Isolated `SameWave/MeetingHistory.store` with foreign-model preflight guard |
 | Cloud AI | `URLSession` + OpenAI `/chat/completions` | Optional insights, refinement, titles, Markdown vocabulary extraction |
 | Secrets | Security / Keychain | API key storage |
@@ -65,9 +65,9 @@ flowchart LR
     VG --> VI
     VI --> VE[VocabularyEditorStore\nExplicit vocabulary commits]
     VE --> VS
-    SCK --> PIPE[LocalSpeechPipeline actor\nShared Parakeet + Silero VAD + TitaNet]
+    SCK --> PIPE[LocalSpeechPipeline actor\nMLXAudioRuntime + Silero VAD + TitaNet]
     MC --> PIPE
-    PIPE --> TS[TranslationScheduler actor\nOpus-MT draft + Qwen3.5-2B llama-server]
+    PIPE --> TS[TranslationScheduler actor\nOpus-MT draft + Hy-MT3 llama-server]
     TS --> CS[CaptionStore\nBoard snapshots + acoustic paragraphs]
     CS --> CV[CaptionsView & FloatingSubtitleView]
     CO --> PIPE
@@ -113,10 +113,12 @@ The main control dock, floating subtitle hover bar, and Settings > General all r
 - [`SystemAudioCaptureSCK.swift`](../Sources/Capture/SystemAudioCaptureSCK.swift): system audio → mono 16 kHz Float32 samples.
 - [`MicrophoneCapture.swift`](../Sources/Capture/MicrophoneCapture.swift): CoreAudio input device enumeration + `AVAudioEngine` capture with explicit device selection and hot switching.
 - [`SpeechVocabularySettings.swift`](../Sources/Capture/SpeechVocabularySettings.swift): English defaults, normalization, and UserDefaults persistence.
-- [`SherpaOnnxWrappers.swift`](../Sources/Engine/SherpaOnnxWrappers.swift): actor-isolated `SileroVADEngine`, shared `ParakeetRecognizer` (with `ParakeetBPEVocabGenerator` hotwords via `modified_beam_search`, `hotwords_score = 2.5`), and `TitaNetEmbedder`, each pinned to a QoS-configured `DispatchSerialQueue` executor.
-- [`GlossaryMatcher.swift`](../Sources/Engine/GlossaryMatcher.swift): shared deterministic longest-span matcher supporting exact terms, plurals/possessives/inflections, dotted/Title-case acronym drift, and 2–4 word whitespace/hyphen joins with zero everyday-English false positives.
-- [`OpusMTTranslator.swift`](../Sources/Engine/OpusMTTranslator.swift): actor-isolated CTranslate2 INT8 CPU Opus-MT en-zh draft translator with `QX<n>` glossary placeholder protection and automatic raw fallback.
-- [`LlamaServerManager.swift`](../Sources/Engine/LlamaServerManager.swift) & [`QwenIncrementalTranslator.swift`](../Sources/Engine/QwenIncrementalTranslator.swift): bundled `llama-server` lifecycle management, `--help` flag probing, ChatML + `<think>\n\n</think>\n\n` + Assistant Prefill + inline bracketed recency glossary enforcement.
+- [`SherpaOnnxWrappers.swift`](../Sources/Engine/SherpaOnnxWrappers.swift): actor-isolated frame-level `SileroVADEngine` (`min_silence_duration = 0.001`, `min_speech_duration = 0.001`) and `TitaNetEmbedder`, each pinned to a QoS-configured `DispatchSerialQueue` executor.
+- [`CausalSpeechAGC.swift`](../Sources/Engine/CausalSpeechAGC.swift), [`SmartTurnDetector.swift`](../Sources/Engine/SmartTurnDetector.swift), & [`MLXAudioASR.swift`](../Sources/Engine/MLXAudioASR.swift): pure-Swift `vDSP` causal speech AGC, `TurnEndDetector` / `MLXSmartTurnDetector`, `Qwen3ASRContextBuilder` (enforcing `< 0.8 s` short-segment echo guard), and the single serialized `MLXAudioRuntime` actor owning `ParakeetModel`, `Qwen3ASRModel`, and `SmartTurnModel` on Apple Metal.
+- [`GlossaryMatcher.swift`](../Sources/Engine/GlossaryMatcher.swift): shared deterministic longest-span matcher supporting exact terms, `term -> target` preferred translations, plurals/possessives/inflections, dotted/Title-case acronym drift, and 2–4 word whitespace/hyphen joins with zero everyday-English false positives.
+- [`OpusMTTranslator.swift`](../Sources/Engine/OpusMTTranslator.swift): actor-isolated CTranslate2 INT8 CPU Opus-MT en-zh draft translator with `QX<n>` glossary placeholder protection honoring optional preferred target overrides and automatic raw fallback.
+- [`LlamaServerManager.swift`](../Sources/Engine/LlamaServerManager.swift) & [`LocalLLMTranslator.swift`](../Sources/Engine/LocalLLMTranslator.swift): bundled `llama-server` lifecycle management, `--help` flag probing (`--poll 0`, `--reasoning off`, `--cache-ram 2048`), `Hy-MT3` native KV-cached terminology prompt, `/apply-template` + `/completion` Assistant Prefill, and untranslated-English echo guard.
+- [`LiveRollingRefiner.swift`](../Sources/Insights/LiveRollingRefiner.swift): opt-in background rolling paragraph refinement (`RollingWindowGrouper`, online `LLMProvider` or local `llama-server` strict JSON Schema backend with `cache_prompt: true`, bounded max-2 concurrency, additive persistence).
 - [`DesignTokens.swift`](../Sources/Shared/DesignTokens.swift): dynamic Light & Dark macOS 26 color tokens shared across SwiftUI views and `HistoryTranscriptView`'s AppKit `NSTextView`.
 - [`VadChunkedASR.swift`](../Sources/Engine/VadChunkedASR.swift), [`LocalAgreement.swift`](../Sources/Engine/LocalAgreement.swift), [`SentenceTracker.swift`](../Sources/Engine/SentenceTracker.swift), [`SpeakerDiarizer.swift`](../Sources/Engine/SpeakerDiarizer.swift), [`TranslationScheduler.swift`](../Sources/Engine/TranslationScheduler.swift), [`LocalSpeechPipeline.swift`](../Sources/Engine/LocalSpeechPipeline.swift): pure Swift 6 streaming pipeline.
 - [`ModelManager.swift`](../Sources/Engine/ModelManager.swift) & [`EngineSettings.swift`](../Sources/Engine/EngineSettings.swift): model manifest verification, HF/ModelScope speed probe and resumable failover downloads, and persisted engine/overlay preferences.
@@ -176,7 +178,8 @@ The main control dock, floating subtitle hover bar, and Settings > General all r
 ### 5.8 Tests and concurrency
 
 - [`CaptionStoreTests.swift`](../Tests/CaptionStoreTests.swift): board snapshot ingestion, non-shrinking display, acoustic paragraph recalculation, restore.
-- [`FiveModelPipelineTests.swift`](../Tests/FiveModelPipelineTests.swift): `LocalAgreement`, `HypothesisStabilizer`, `AudioResampler`, `VadChunkedASR`, `SentenceTracker`, `SpeakerTracker`, `SpeakerDiarizer`, 3-stage `TranslationScheduler`, `ParakeetBPEVocabGenerator`, `QwenIncrementalTranslator`, `ModelManager`, `LlamaServerManager`, and floating subtitle rendering.
+- [`FiveModelPipelineTests.swift`](../Tests/FiveModelPipelineTests.swift) & [`ProInterpreterV2Tests.swift`](../Tests/ProInterpreterV2Tests.swift): `LocalAgreement`, `HypothesisStabilizer`, `AudioResampler`, `CausalSpeechAGC`, `VadChunkedASR` (20 s soft-split, Smart Turn v3.2, pre-AGC raw routing), `SentenceTracker` (Pass-2 in-place upgrades), `SpeakerTracker`, `SpeakerDiarizer`, `MLXAudioASR` context echo guard, 3-stage `TranslationScheduler`, `LocalLLMTranslator` (`Hy-MT3` cached prompt, echo guard, `term -> target`), `LiveRollingRefiner`, `ModelManager`, `LlamaServerManager`, and floating subtitle screen-share hiding (`sharingType`).
+- [`AccuracyBenchmarkTests.swift`](../Tests/AccuracyBenchmarkTests.swift): opt-in 100% silent multi-accent offline evaluation harness running the production v2 pipeline against `~/.samewave-eval/manifest.json` and scored by [`scripts/score_eval.py`](../scripts/score_eval.py).
 - [`RealFiveModelSmokeTests.swift`](../Tests/RealFiveModelSmokeTests.swift): opt-in real 5-model end-to-end audio smoke test (`SAMEWAVE_RUN_REAL_SMOKE=1`).
 - [`MeetingHistoryStoreTests.swift`](../Tests/MeetingHistoryStoreTests.swift): in-memory upsert, multi-speaker & acoustic timing persistence, foreign-model guard, and empty-workspace retention. `MeetingWorkspaceTests.swift` also verifies on-disk reopen and artifact ownership.
 - [`HistoryPerformanceTests.swift`](../Tests/HistoryPerformanceTests.swift): native opening and Original/Refined latency with complete 500-Section content and layout checks. [`HistoryTranscriptTests.swift`](../Tests/HistoryTranscriptTests.swift) verifies observed changes, selection/copy, and record replacement; `CaptionPresentationTests.swift` covers stable history geometry and live caption positions.

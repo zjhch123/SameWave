@@ -33,7 +33,7 @@ struct TranslationSchedulerConfig: Equatable, Sendable {
     var commitOnClause: Bool = true
     /// Character-level LocalAgreement-n over LLM outputs.
     var commitAgreementN: Int = 2
-    var finalMode: FinalTranslationMode = .continue
+    var finalMode: FinalTranslationMode = .refine
     /// Previous `(en, zh)` pairs passed as context (3 default, 1 Power Saving).
     var contextSentences: Int = 3
     /// Skip Opus-MT drafts once the LLM has confirmed Chinese for that sentence.
@@ -255,10 +255,10 @@ actor CoalescingJobQueue<Key: Hashable & Sendable, Tag: Equatable & Sendable> {
 }
 
 /// 3-stage live translation scheduler + authoritative subtitle board:
-/// - Stage 1 (Draft): Opus-MT translates full current sentence (latest-wins, skipped once Qwen commits).
-/// - Stage 2 (Commit): Qwen3.5-2B continues from `zhCommitted` via Assistant Prefill; character-level
-///   `LocalAgreement-2` locks confirmed Chinese characters without rewriting screen text.
-/// - Stage 3 (Final): Completes the sentence on closure (`continue` or `refine` mode).
+/// - Stage 1 (Draft): Opus-MT translates full current sentence (latest-wins, skipped once the local translator commits).
+/// - Stage 2 (Commit): Local translation model (`Hy-MT3` via `llama-server`) continues from `zhCommitted` via Assistant Prefill;
+///   character-level `LocalAgreement-2` locks confirmed Chinese characters without rewriting screen text.
+/// - Stage 3 (Final): Completes the sentence on closure (`refine` default or `continue` mode).
 ///
 /// Pushes snapshots to the UI at most 10 FPS using a monotonic board version counter.
 actor TranslationScheduler {
@@ -290,7 +290,7 @@ actor TranslationScheduler {
     private var segmentSpeakers: [Int: [(start: Float, end: Float, label: String?)]] = [:]
     private var segmentTimes: [Int: SegmentTime] = [:]
     private var states: [Int: SentenceWorkState] = [:]
-    private var contextHistory: [TranslationContextPair] = []
+    private var contextHistory: [(sid: Int, pair: TranslationContextPair)] = []
     private var boardVersion: UInt64 = 0
     private var lastPublishedVersion: UInt64 = 0
     private var publishTask: Task<Void, Never>?
@@ -348,7 +348,7 @@ actor TranslationScheduler {
             sentences[sec.id] = item
             if item.translated && !sec.sourceText.isEmpty && !sec.targetText.isEmpty
                 && SpokenFragment.fillerTranslation(sec.sourceText) == nil {
-                contextHistory.append(TranslationContextPair(english: sec.sourceText, chinese: sec.targetText))
+                contextHistory.append((sid: sec.id, pair: TranslationContextPair(english: sec.sourceText, chinese: sec.targetText)))
             }
         }
         let maxCtx = max(1, config.contextSentences)
@@ -394,13 +394,14 @@ actor TranslationScheduler {
                 defaultSpeaker: defaultSpeaker,
                 startedAt: captureClock.wallDate(forMeetingSeconds: startSec)
             )
-        case .final(let sid, let text, let segmentID, let startSec, let endSec):
+        case .final(let sid, let text, let segmentID, let startSec, let endSec, let isUpgradedFinal):
             await onFinal(
                 sid: sid,
                 text: text,
                 segmentID: segmentID,
                 startSeconds: startSec,
                 endSeconds: endSec,
+                isUpgradedFinal: isUpgradedFinal,
                 defaultSpeaker: defaultSpeaker,
                 startedAt: captureClock.wallDate(forMeetingSeconds: startSec)
             )
@@ -573,15 +574,42 @@ actor TranslationScheduler {
         }
     }
 
+    private static func isWordBoundaryPrefix(_ prefix: String, of text: String) -> Bool {
+        let lowerPrefix = prefix.lowercased()
+        let lowerText = text.lowercased()
+        guard lowerText.hasPrefix(lowerPrefix) else { return false }
+        guard lowerText.count > lowerPrefix.count else { return true }
+        if let lastPrefixChar = lowerPrefix.last, !lastPrefixChar.isLetter && !lastPrefixChar.isNumber {
+            return true
+        }
+        let nextIndex = lowerText.index(lowerText.startIndex, offsetBy: lowerPrefix.count)
+        let nextChar = lowerText[nextIndex]
+        return !nextChar.isLetter && !nextChar.isNumber && nextChar != "'" && nextChar != "\u{2019}"
+    }
+
     private func onFinal(
         sid: Int,
         text: String,
         segmentID: Int,
         startSeconds: Double,
         endSeconds: Double,
+        isUpgradedFinal: Bool,
         defaultSpeaker: Speaker,
         startedAt: Date
     ) async {
+        let existing = sentences[sid]
+        let isUpgradedRewrite: Bool
+        if isUpgradedFinal, let existing {
+            if existing.isFinal {
+                isUpgradedRewrite = existing.srcCommitted != text
+            } else {
+                let prior = existing.srcCommitted.trimmed
+                isUpgradedRewrite = !prior.isEmpty && !Self.isWordBoundaryPrefix(prior, of: text.trimmed)
+            }
+        } else {
+            isUpgradedRewrite = false
+        }
+
         ensureWorkState(sid: sid)
         states[sid]?.finalRequested = true
 
@@ -600,11 +628,18 @@ actor TranslationScheduler {
             view.srcTentative = ""
             view.isFinal = true
             view.segmentID = segmentID
-            view.startSeconds = min(view.startSeconds, startSeconds)
-            // Authoritative VAD final end time (after silence subtraction) may decrease from interim estimates.
+            if isUpgradedFinal {
+                view.startSeconds = startSeconds
+                view.startedAt = startedAt
+            } else {
+                view.startSeconds = min(view.startSeconds, startSeconds)
+            }
             view.endSeconds = endSeconds
             if !translateEnabled || llmTranslator == nil {
                 view.translated = true
+            } else if isUpgradedRewrite {
+                view.translated = false
+                view.translationFailed = false
             }
             sentences[sid] = view
             if !view.speaker.isMine {
@@ -613,15 +648,25 @@ actor TranslationScheduler {
             bumpVersion()
         }
 
+        if existing?.isFinal == true && existing?.srcCommitted == text && existing?.translated == true {
+            states.removeValue(forKey: sid)
+            return
+        }
+
         await draftQueue.discard { $0 == .sentence(sid) }
-        await llmQueue.discard { $0 == .commit(sid) }
+        await llmQueue.discard { $0 == .commit(sid) || $0 == .final(sid) }
 
         guard translateEnabled, let llmTranslator else {
             states.removeValue(forKey: sid)
             return
         }
         await llmQueue.submit(.init(key: nil, tag: .final(sid)) { [weak self] in
-            await self?.runFinal(sid: sid, text: text, llm: llmTranslator)
+            await self?.runFinal(
+                sid: sid,
+                text: text,
+                llm: llmTranslator,
+                forceRefine: isUpgradedRewrite
+            )
         })
     }
 
@@ -649,7 +694,7 @@ actor TranslationScheduler {
                 "chars": "\(translated.count)",
             ])
         } catch {
-            // Draft failures are non-fatal; Qwen commit/final will supply the translation.
+            // Draft failures are non-fatal; the local translation model commit/final will supply the translation.
         }
     }
 
@@ -709,18 +754,21 @@ actor TranslationScheduler {
     private func runFinal(
         sid: Int,
         text: String,
-        llm: any IncrementalTranslatorProtocol
+        llm: any IncrementalTranslatorProtocol,
+        forceRefine: Bool = false
     ) async {
         defer { states.removeValue(forKey: sid) }
         guard !isStopped, sentences[sid] != nil else { return }
-        let prefix = states[sid]?.zhCommitted ?? sentences[sid]?.zhCommitted ?? ""
-        let context = SpokenFragment.suppressesContext(text) ? [] : recentContext()
+        // Ignore stale Pass-1 job if a newer Pass-2 text has already replaced `srcCommitted`.
+        guard sentences[sid]?.srcCommitted == text else { return }
+        let prefix = forceRefine ? "" : (states[sid]?.zhCommitted ?? sentences[sid]?.zhCommitted ?? "")
+        let context = SpokenFragment.suppressesContext(text) ? [] : recentContext(excludingSID: sid)
         let start = ContinuousClock.now
         do {
             let result: String
             if let filler = SpokenFragment.fillerTranslation(text) {
                 result = prefix.isEmpty ? filler : prefix
-            } else if config.finalMode == .continue {
+            } else if config.finalMode == .continue && !forceRefine {
                 result = try await llm.continueTranslation(
                     source: text,
                     targetPrefix: prefix,
@@ -730,7 +778,7 @@ actor TranslationScheduler {
             } else {
                 result = try await llm.translate(text, context: context)
             }
-            guard !isStopped else { return }
+            guard !isStopped, sentences[sid]?.srcCommitted == text else { return }
             let elapsedMs = start.duration(to: .now).millisecondsDouble
             let cleaned = TranscriptText.singleLine(result)
             guard !cleaned.isEmpty else {
@@ -746,7 +794,12 @@ actor TranslationScheduler {
                 bumpVersion()
             }
             if SpokenFragment.fillerTranslation(text) == nil {
-                contextHistory.append(TranslationContextPair(english: text, chinese: cleaned))
+                let entry = (sid: sid, pair: TranslationContextPair(english: text, chinese: cleaned))
+                if let idx = contextHistory.firstIndex(where: { $0.sid == sid }) {
+                    contextHistory[idx] = entry
+                } else {
+                    contextHistory.append(entry)
+                }
             }
             let maxHistory = max(1, config.contextSentences)
             if contextHistory.count > maxHistory {
@@ -774,9 +827,12 @@ actor TranslationScheduler {
         }
     }
 
-    private func recentContext() -> [TranslationContextPair] {
+    private func recentContext(excludingSID: Int? = nil) -> [TranslationContextPair] {
         guard config.contextSentences > 0 else { return [] }
-        return Array(contextHistory.suffix(config.contextSentences))
+        let filtered = excludingSID.map { excluded in
+            contextHistory.filter { $0.sid != excluded }
+        } ?? contextHistory
+        return Array(filtered.suffix(config.contextSentences).map(\.pair))
     }
 
     private func bumpVersion() {

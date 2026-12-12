@@ -5,10 +5,10 @@ protocol SpeakerEmbedderProtocol: Sendable {
     func embed(samples: [Float]) async -> [Float]
 }
 
-/// Cosine-similarity thresholds tuned for NeMo TitaNet-small.
+/// Cosine-similarity thresholds tuned for NeMo TitaNet-small on Smart Turn + pre-AGC audio.
 struct SpeakerTrackerConfig: Equatable, Sendable {
-    var newSpeakerThreshold: Float = 0.45
-    var updateThreshold: Float = 0.6
+    var newSpeakerThreshold: Float = 0.38
+    var updateThreshold: Float = 0.55
     var changeThreshold: Float = 0.5
     var minNewSpeakerSeconds: Double = 2.0
     var minUpdateSeconds: Double = 1.5

@@ -16,7 +16,8 @@ enum SentenceEvent: Equatable, Sendable {
         text: String,
         segmentID: Int,
         startSeconds: Double,
-        endSeconds: Double
+        endSeconds: Double,
+        isUpgradedFinal: Bool = false
     )
     /// Emitted when an open tentative row finalizes with empty ASR text so the board removes it.
     case retract(sid: Int, segmentID: Int)
@@ -24,7 +25,7 @@ enum SentenceEvent: Equatable, Sendable {
     var sid: Int {
         switch self {
         case .progress(let sid, _, _, _, _, _),
-             .final(let sid, _, _, _, _),
+             .final(let sid, _, _, _, _, _),
              .retract(let sid, _):
             sid
         }
@@ -33,7 +34,7 @@ enum SentenceEvent: Equatable, Sendable {
     var segmentID: Int {
         switch self {
         case .progress(_, _, _, let seg, _, _),
-             .final(_, _, let seg, _, _),
+             .final(_, _, let seg, _, _, _),
              .retract(_, let seg):
             seg
         }
@@ -71,6 +72,7 @@ struct SentenceTracker: Sendable {
     private var currentSentenceStartSeconds: Double?
     private var segmentID: Int?
     private var consumedWords = 0
+    private var segmentEmittedSIDs: [Int] = []
     private var lastProgressKey: (sid: Int, committed: String, tentative: String)?
 
     init(maxWords: Int = 40, startingSID: Int = 0) {
@@ -87,11 +89,52 @@ struct SentenceTracker: Sendable {
         var events: [SentenceEvent] = []
         if let prevSegment = segmentID, update.segmentID != prevSegment {
             consumedWords = 0
+            segmentEmittedSIDs.removeAll()
             lastProgressKey = nil
             currentSID = nil
             currentSentenceStartSeconds = nil
         }
         segmentID = update.segmentID
+
+        // Contextual Pass-2 upgrade replaces the entire segment cleanly while preserving existing SIDs.
+        if update.isFinal && update.isUpgradedFinal {
+            let existingSIDs = segmentEmittedSIDs + (currentSID.map { [$0] } ?? [])
+            let sentences = splitUpgradedSentences(update.committed)
+            let span = max(0.0, update.endSeconds - update.startSeconds)
+            let totalChars = max(1, sentences.reduce(0) { $0 + $1.count })
+            var charOffset = 0
+
+            for (idx, sentence) in sentences.enumerated() {
+                let sid = idx < existingSIDs.count ? existingSIDs[idx] : allocator.allocate()
+                let startFrac = Double(charOffset) / Double(totalChars)
+                charOffset += sentence.count
+                let endFrac = idx == sentences.count - 1 ? 1.0 : Double(charOffset) / Double(totalChars)
+                let sStart = update.startSeconds + span * startFrac
+                let sEnd = max(sStart, update.startSeconds + span * endFrac)
+                events.append(.final(
+                    sid: sid,
+                    text: sentence,
+                    segmentID: update.segmentID,
+                    startSeconds: sStart,
+                    endSeconds: sEnd,
+                    isUpgradedFinal: true
+                ))
+            }
+
+            if existingSIDs.count > sentences.count {
+                for staleSID in existingSIDs[sentences.count...] {
+                    events.append(.retract(sid: staleSID, segmentID: update.segmentID))
+                }
+            }
+
+            currentSID = nil
+            currentSentenceStartSeconds = nil
+            consumedWords = 0
+            segmentEmittedSIDs.removeAll()
+            segmentID = nil
+            lastProgressKey = nil
+            return events
+        }
 
         let committedWords = TextSegmentation.splitWords(update.committed)
         var pending: ArraySlice<String> = consumedWords < committedWords.count
@@ -128,6 +171,7 @@ struct SentenceTracker: Sendable {
                 startSeconds: sentenceStart,
                 endSeconds: update.endSeconds
             ))
+            segmentEmittedSIDs.append(sid)
             currentSID = nil
             currentSentenceStartSeconds = nil
             lastProgressKey = nil
@@ -153,6 +197,7 @@ struct SentenceTracker: Sendable {
             currentSID = nil
             currentSentenceStartSeconds = nil
             consumedWords = 0
+            segmentEmittedSIDs.removeAll()
             segmentID = nil
             lastProgressKey = nil
             return events
@@ -187,5 +232,36 @@ struct SentenceTracker: Sendable {
             endSeconds: update.endSeconds
         ))
         return events
+    }
+
+    private func splitUpgradedSentences(_ text: String) -> [String] {
+        let words = TextSegmentation.splitWords(text)
+        guard !words.isEmpty else { return [] }
+        var sentences: [String] = []
+        var pending: ArraySlice<String> = words[...]
+        while !pending.isEmpty {
+            var cut = 0
+            let scanLimit = min(pending.count, maxWords)
+            let base = pending.startIndex
+            for i in 0..<scanLimit {
+                if TextSegmentation.isSentenceEndWord(pending[base + i]) {
+                    cut = i + 1
+                    break
+                }
+            }
+            if cut == 0 && pending.count > maxWords {
+                cut = TextSegmentation.bestSplitPoint(pending, maxWords: maxWords)
+            }
+            if cut == 0 {
+                cut = pending.count
+            }
+            let endIdx = pending.startIndex + cut
+            let line = TextSegmentation.joinWords(pending[..<endIdx])
+            if !line.isEmpty {
+                sentences.append(line)
+            }
+            pending = pending[endIdx...]
+        }
+        return sentences
     }
 }

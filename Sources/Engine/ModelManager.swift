@@ -4,54 +4,82 @@ import Foundation
 import Observation
 import os
 
-/// Exact file manifest and expected byte sizes for local inference model artifacts on Hugging Face and ModelScope.
+/// Exact file manifest and expected byte sizes for SameWave v2 local model artifacts across
+/// Hugging Face and ModelScope mirrors.
 enum ModelManifest {
-    static let qwenFilename = "Qwen3.5-2B-Q4_K_M.gguf"
-    static let parakeetDir = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
-    static let parakeetTokensRelativePath = "\(parakeetDir)/tokens.txt"
-    static let parakeetJoinerRelativePath = "\(parakeetDir)/joiner.int8.onnx"
-    static let parakeetDecoderRelativePath = "\(parakeetDir)/decoder.int8.onnx"
-    static let parakeetEncoderRelativePath = "\(parakeetDir)/encoder.int8.onnx"
-    static let opusMTDir = "opus-mt-en-zh-ct2"
     static let sileroVADFilename = "silero_vad.onnx"
+    static let smartTurnDir = "smart-turn-v3"
     static let titanetFilename = "nemo_en_titanet_small.onnx"
+    static let opusMTDir = "opus-mt-en-zh-ct2"
+
+    static let parakeetV3Dir = "parakeet-tdt-0.6b-v3"
+    static let qwen3ASR1_7BDir = "Qwen3-ASR-1.7B-8bit"
+    static let qwen3ASR0_6BDir = "Qwen3-ASR-0.6B-8bit"
+
+    static let hyMT3_7BFilename = "Hy-MT3-7B-Q4_K_M.gguf"
+    static let hyMT3_1_8BFilename = "Hy-MT3-1.8B-Q4_K_M.gguf"
+
+    static let localRefinerQwen35_9BFilename = "Qwen3.5-9B-Q4_K_M.gguf"
+    static let localRefinerGemma4_26BFilename = "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
+
+    enum MirrorKind: String, Sendable, Equatable {
+        case huggingFace
+        case modelScope
+    }
 
     struct Mirror: Sendable, Equatable {
+        let kind: MirrorKind
         let name: String
-        let baseURL: String
-        let browseURL: String
     }
 
     static let huggingFace = Mirror(
-        name: "Hugging Face",
-        baseURL: "https://huggingface.co/funnyQZQ/undertext-models/resolve/main",
-        browseURL: "https://huggingface.co/funnyQZQ/undertext-models/tree/main"
+        kind: .huggingFace,
+        name: "Hugging Face"
     )
 
     static let modelScope = Mirror(
-        name: "ModelScope",
-        baseURL: "https://modelscope.cn/models/funnyqzq/undertext-models/resolve/master",
-        browseURL: "https://modelscope.cn/models/funnyqzq/undertext-models/files"
+        kind: .modelScope,
+        name: "ModelScope"
     )
 
-    static let probeRelativePath = parakeetEncoderRelativePath
+    /// 32 MB Smart Turn weights available on both Hugging Face and ModelScope for fast 1 MB speed probing.
+    static let probeEntry = FileEntry(
+        group: .smartTurn,
+        relativePath: "\(smartTurnDir)/model.safetensors",
+        hfRepo: "mlx-community/smart-turn-v3",
+        msRepo: "mlx-community/smart-turn-v3",
+        remotePath: "model.safetensors",
+        expectedBytes: 32_010_016
+    )
 
     enum GroupID: String, CaseIterable, Identifiable, Sendable {
-        case parakeet
         case sileroVAD
+        case smartTurn
         case titanet
         case opusMT
-        case qwen
+        case parakeetV3
+        case qwen3ASR1_7B
+        case qwen3ASR0_6B
+        case hyMT3_7B
+        case hyMT3_1_8B
+        case localRefinerQwen35_9B
+        case localRefinerGemma4_26B
 
         var id: String { rawValue }
 
         var localizedTitle: String {
             switch self {
-            case .parakeet: String(localized: "Speech Recognition (Parakeet-TDT 0.6B)")
             case .sileroVAD: String(localized: "Voice Activity Detection (Silero VAD)")
+            case .smartTurn: String(localized: "Prosodic Turn Detection (Smart Turn v3.2)")
             case .titanet: String(localized: "Speaker Identification (TitaNet-small)")
             case .opusMT: String(localized: "Instant Draft Translation (Opus-MT)")
-            case .qwen: String(localized: "Translation Model (Qwen3.5-2B)")
+            case .parakeetV3: String(localized: "Live Preview ASR (Parakeet-TDT v3 MLX)")
+            case .qwen3ASR1_7B: String(localized: "Contextual Final ASR (Qwen3-ASR 1.7B)")
+            case .qwen3ASR0_6B: String(localized: "Lightweight ASR (Qwen3-ASR 0.6B)")
+            case .hyMT3_7B: String(localized: "High-Accuracy Translation (Hy-MT3-7B)")
+            case .hyMT3_1_8B: String(localized: "Lightweight Translation (Hy-MT3-1.8B)")
+            case .localRefinerQwen35_9B: String(localized: "Local Rolling Refiner (Qwen3.5-9B)")
+            case .localRefinerGemma4_26B: String(localized: "Local Rolling Refiner (Gemma-4-26B-A4B)")
             }
         }
     }
@@ -60,22 +88,145 @@ enum ModelManifest {
         var id: String { relativePath }
         let group: GroupID
         let relativePath: String
+        let hfRepo: String
+        let msRepo: String
+        let remotePath: String
         let expectedBytes: Int64
+
+        func downloadURL(for mirror: Mirror) -> String {
+            switch mirror.kind {
+            case .huggingFace:
+                "https://huggingface.co/\(hfRepo)/resolve/main/\(remotePath)"
+            case .modelScope:
+                "https://modelscope.cn/models/\(msRepo)/resolve/master/\(remotePath)"
+            }
+        }
+
+        func browseURL(for mirror: Mirror) -> String {
+            switch mirror.kind {
+            case .huggingFace:
+                "https://huggingface.co/\(hfRepo)/tree/main"
+            case .modelScope:
+                "https://modelscope.cn/models/\(msRepo)/files"
+            }
+        }
     }
 
+    private static let legacyBundleHF = "funnyQZQ/undertext-models"
+    private static let legacyBundleMS = "funnyqzq/undertext-models"
+
     static let allFiles: [FileEntry] = [
-        FileEntry(group: .sileroVAD, relativePath: sileroVADFilename, expectedBytes: 643_854),
-        FileEntry(group: .parakeet, relativePath: parakeetTokensRelativePath, expectedBytes: 9_384),
-        FileEntry(group: .parakeet, relativePath: parakeetJoinerRelativePath, expectedBytes: 1_739_080),
-        FileEntry(group: .parakeet, relativePath: parakeetDecoderRelativePath, expectedBytes: 7_257_753),
-        FileEntry(group: .parakeet, relativePath: parakeetEncoderRelativePath, expectedBytes: 652_184_296),
-        FileEntry(group: .titanet, relativePath: titanetFilename, expectedBytes: 40_257_283),
-        FileEntry(group: .opusMT, relativePath: "\(opusMTDir)/config.json", expectedBytes: 215),
-        FileEntry(group: .opusMT, relativePath: "\(opusMTDir)/source.spm", expectedBytes: 806_435),
-        FileEntry(group: .opusMT, relativePath: "\(opusMTDir)/target.spm", expectedBytes: 804_600),
-        FileEntry(group: .opusMT, relativePath: "\(opusMTDir)/shared_vocabulary.json", expectedBytes: 1_303_887),
-        FileEntry(group: .opusMT, relativePath: "\(opusMTDir)/model.bin", expectedBytes: 155_502_615),
-        FileEntry(group: .qwen, relativePath: qwenFilename, expectedBytes: 1_280_835_840),
+        // Core VAD & Smart Turn
+        FileEntry(
+            group: .sileroVAD,
+            relativePath: sileroVADFilename,
+            hfRepo: legacyBundleHF,
+            msRepo: legacyBundleMS,
+            remotePath: sileroVADFilename,
+            expectedBytes: 643_854
+        ),
+        FileEntry(
+            group: .smartTurn,
+            relativePath: "\(smartTurnDir)/config.json",
+            hfRepo: "mlx-community/smart-turn-v3",
+            msRepo: "mlx-community/smart-turn-v3",
+            remotePath: "config.json",
+            expectedBytes: 351
+        ),
+        probeEntry,
+
+        // Speaker Diarization
+        FileEntry(
+            group: .titanet,
+            relativePath: titanetFilename,
+            hfRepo: legacyBundleHF,
+            msRepo: legacyBundleMS,
+            remotePath: titanetFilename,
+            expectedBytes: 40_257_283
+        ),
+
+        // Instant Draft Translation (Opus-MT en-zh)
+        FileEntry(group: .opusMT, relativePath: "\(opusMTDir)/config.json", hfRepo: legacyBundleHF, msRepo: legacyBundleMS, remotePath: "\(opusMTDir)/config.json", expectedBytes: 215),
+        FileEntry(group: .opusMT, relativePath: "\(opusMTDir)/source.spm", hfRepo: legacyBundleHF, msRepo: legacyBundleMS, remotePath: "\(opusMTDir)/source.spm", expectedBytes: 806_435),
+        FileEntry(group: .opusMT, relativePath: "\(opusMTDir)/target.spm", hfRepo: legacyBundleHF, msRepo: legacyBundleMS, remotePath: "\(opusMTDir)/target.spm", expectedBytes: 804_600),
+        FileEntry(group: .opusMT, relativePath: "\(opusMTDir)/shared_vocabulary.json", hfRepo: legacyBundleHF, msRepo: legacyBundleMS, remotePath: "\(opusMTDir)/shared_vocabulary.json", expectedBytes: 1_303_887),
+        FileEntry(group: .opusMT, relativePath: "\(opusMTDir)/model.bin", hfRepo: legacyBundleHF, msRepo: legacyBundleMS, remotePath: "\(opusMTDir)/model.bin", expectedBytes: 155_502_615),
+
+        // Two-Pass ASR: Parakeet-TDT v3 MLX
+        FileEntry(
+            group: .parakeetV3,
+            relativePath: "\(parakeetV3Dir)/config.json",
+            hfRepo: "mlx-community/parakeet-tdt-0.6b-v3",
+            msRepo: "mlx-community/parakeet-tdt-0.6b-v3",
+            remotePath: "config.json",
+            expectedBytes: 244_093
+        ),
+        FileEntry(
+            group: .parakeetV3,
+            relativePath: "\(parakeetV3Dir)/model.safetensors",
+            hfRepo: "mlx-community/parakeet-tdt-0.6b-v3",
+            msRepo: "mlx-community/parakeet-tdt-0.6b-v3",
+            remotePath: "model.safetensors",
+            expectedBytes: 2_508_288_736
+        ),
+
+        // Two-Pass ASR: Qwen3-ASR 1.7B 8-bit MLX
+        FileEntry(group: .qwen3ASR1_7B, relativePath: "\(qwen3ASR1_7BDir)/config.json", hfRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", msRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", remotePath: "config.json", expectedBytes: 7_188),
+        FileEntry(group: .qwen3ASR1_7B, relativePath: "\(qwen3ASR1_7BDir)/generation_config.json", hfRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", msRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", remotePath: "generation_config.json", expectedBytes: 142),
+        FileEntry(group: .qwen3ASR1_7B, relativePath: "\(qwen3ASR1_7BDir)/chat_template.json", hfRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", msRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", remotePath: "chat_template.json", expectedBytes: 1_161),
+        FileEntry(group: .qwen3ASR1_7B, relativePath: "\(qwen3ASR1_7BDir)/preprocessor_config.json", hfRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", msRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", remotePath: "preprocessor_config.json", expectedBytes: 330),
+        FileEntry(group: .qwen3ASR1_7B, relativePath: "\(qwen3ASR1_7BDir)/tokenizer_config.json", hfRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", msRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", remotePath: "tokenizer_config.json", expectedBytes: 12_487),
+        FileEntry(group: .qwen3ASR1_7B, relativePath: "\(qwen3ASR1_7BDir)/vocab.json", hfRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", msRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", remotePath: "vocab.json", expectedBytes: 2_776_833),
+        FileEntry(group: .qwen3ASR1_7B, relativePath: "\(qwen3ASR1_7BDir)/merges.txt", hfRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", msRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", remotePath: "merges.txt", expectedBytes: 1_671_853),
+        FileEntry(group: .qwen3ASR1_7B, relativePath: "\(qwen3ASR1_7BDir)/model.safetensors.index.json", hfRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", msRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", remotePath: "model.safetensors.index.json", expectedBytes: 78_968),
+        FileEntry(group: .qwen3ASR1_7B, relativePath: "\(qwen3ASR1_7BDir)/model.safetensors", hfRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", msRepo: "mlx-community/Qwen3-ASR-1.7B-8bit", remotePath: "model.safetensors", expectedBytes: 2_463_307_541),
+
+        // Lightweight ASR: Qwen3-ASR 0.6B 8-bit MLX
+        FileEntry(group: .qwen3ASR0_6B, relativePath: "\(qwen3ASR0_6BDir)/config.json", hfRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", msRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", remotePath: "config.json", expectedBytes: 7_187),
+        FileEntry(group: .qwen3ASR0_6B, relativePath: "\(qwen3ASR0_6BDir)/generation_config.json", hfRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", msRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", remotePath: "generation_config.json", expectedBytes: 142),
+        FileEntry(group: .qwen3ASR0_6B, relativePath: "\(qwen3ASR0_6BDir)/chat_template.json", hfRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", msRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", remotePath: "chat_template.json", expectedBytes: 1_161),
+        FileEntry(group: .qwen3ASR0_6B, relativePath: "\(qwen3ASR0_6BDir)/preprocessor_config.json", hfRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", msRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", remotePath: "preprocessor_config.json", expectedBytes: 330),
+        FileEntry(group: .qwen3ASR0_6B, relativePath: "\(qwen3ASR0_6BDir)/tokenizer_config.json", hfRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", msRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", remotePath: "tokenizer_config.json", expectedBytes: 12_487),
+        FileEntry(group: .qwen3ASR0_6B, relativePath: "\(qwen3ASR0_6BDir)/vocab.json", hfRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", msRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", remotePath: "vocab.json", expectedBytes: 2_776_833),
+        FileEntry(group: .qwen3ASR0_6B, relativePath: "\(qwen3ASR0_6BDir)/merges.txt", hfRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", msRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", remotePath: "merges.txt", expectedBytes: 1_671_853),
+        FileEntry(group: .qwen3ASR0_6B, relativePath: "\(qwen3ASR0_6BDir)/model.safetensors.index.json", hfRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", msRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", remotePath: "model.safetensors.index.json", expectedBytes: 71_815),
+        FileEntry(group: .qwen3ASR0_6B, relativePath: "\(qwen3ASR0_6BDir)/model.safetensors", hfRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", msRepo: "mlx-community/Qwen3-ASR-0.6B-8bit", remotePath: "model.safetensors", expectedBytes: 1_006_229_426),
+
+        // Dedicated Local Translation: Hy-MT3
+        FileEntry(
+            group: .hyMT3_7B,
+            relativePath: hyMT3_7BFilename,
+            hfRepo: "tencent/Hy-MT3-7B-GGUF",
+            msRepo: "Tencent-Hunyuan/Hy-MT3-7B-GGUF",
+            remotePath: hyMT3_7BFilename,
+            expectedBytes: 5_145_531_232
+        ),
+        FileEntry(
+            group: .hyMT3_1_8B,
+            relativePath: hyMT3_1_8BFilename,
+            hfRepo: "tencent/Hy-MT3-1.8B-GGUF",
+            msRepo: "Tencent-Hunyuan/Hy-MT3-1.8B-GGUF",
+            remotePath: hyMT3_1_8BFilename,
+            expectedBytes: 1_348_432_160
+        ),
+
+        // Optional Local Rolling Refiner Models
+        FileEntry(
+            group: .localRefinerQwen35_9B,
+            relativePath: localRefinerQwen35_9BFilename,
+            hfRepo: "unsloth/Qwen3.5-9B-GGUF",
+            msRepo: "unsloth/Qwen3.5-9B-GGUF",
+            remotePath: localRefinerQwen35_9BFilename,
+            expectedBytes: 5_680_522_464
+        ),
+        FileEntry(
+            group: .localRefinerGemma4_26B,
+            relativePath: localRefinerGemma4_26BFilename,
+            hfRepo: "unsloth/gemma-4-26B-A4B-it-GGUF",
+            msRepo: "unsloth/gemma-4-26B-A4B-it-GGUF",
+            remotePath: localRefinerGemma4_26BFilename,
+            expectedBytes: 16_947_541_728
+        ),
     ]
 
     static func files(in group: GroupID) -> [FileEntry] {
@@ -83,11 +234,24 @@ enum ModelManifest {
     }
 
     static func requiredGroups(
+        resolvedASRTier: ASRTier,
+        resolvedTranslationTier: LocalTranslationTier,
         translateToChinese: Bool,
         draftTranslationEnabled: Bool,
-        speakerLabelsEnabled: Bool
+        speakerLabelsEnabled: Bool,
+        liveRollingRefinementEnabled: Bool = false,
+        liveRollingRefinerBackend: LiveRollingRefinerBackend = .onlineAI
     ) -> [GroupID] {
-        var groups: [GroupID] = [.sileroVAD, .parakeet]
+        // Smart Turn v3.2 stays in `relevantGroups` (auto-fetched by Download All) rather than
+        // blocking meeting start, so LocalSpeechPipeline can fall back cleanly to the 0.65s timer.
+        var groups: [GroupID] = [.sileroVAD]
+        switch resolvedASRTier {
+        case .twoPassHighAccuracy, .auto:
+            groups.append(.parakeetV3)
+            groups.append(.qwen3ASR1_7B)
+        case .lightweightSinglePass:
+            groups.append(.qwen3ASR0_6B)
+        }
         if speakerLabelsEnabled {
             groups.append(.titanet)
         }
@@ -95,7 +259,55 @@ enum ModelManifest {
             if draftTranslationEnabled {
                 groups.append(.opusMT)
             }
-            groups.append(.qwen)
+            switch resolvedTranslationTier {
+            case .highAccuracy7B, .auto:
+                groups.append(.hyMT3_7B)
+            case .lightweight1_8B:
+                groups.append(.hyMT3_1_8B)
+            }
+        }
+        if liveRollingRefinementEnabled {
+            switch liveRollingRefinerBackend {
+            case .onlineAI:
+                break
+            case .localQwen35_9B:
+                groups.append(.localRefinerQwen35_9B)
+            case .localGemma4_26B:
+                groups.append(.localRefinerGemma4_26B)
+            }
+        }
+        return groups
+    }
+
+    /// Relevant groups displayed in Settings › Models for the active configuration.
+    static func relevantGroups(
+        resolvedASRTier: ASRTier,
+        resolvedTranslationTier: LocalTranslationTier,
+        translateToChinese: Bool,
+        liveRollingRefinerBackend: LiveRollingRefinerBackend
+    ) -> [GroupID] {
+        var groups: [GroupID] = [.sileroVAD, .smartTurn]
+        switch resolvedASRTier {
+        case .twoPassHighAccuracy, .auto:
+            groups.append(.parakeetV3)
+            groups.append(.qwen3ASR1_7B)
+        case .lightweightSinglePass:
+            groups.append(.qwen3ASR0_6B)
+        }
+        groups.append(.titanet)
+        if translateToChinese {
+            groups.append(.opusMT)
+            switch resolvedTranslationTier {
+            case .highAccuracy7B, .auto:
+                groups.append(.hyMT3_7B)
+            case .lightweight1_8B:
+                groups.append(.hyMT3_1_8B)
+            }
+        }
+        switch liveRollingRefinerBackend {
+        case .onlineAI: break
+        case .localQwen35_9B: groups.append(.localRefinerQwen35_9B)
+        case .localGemma4_26B: groups.append(.localRefinerGemma4_26B)
         }
         return groups
     }
@@ -108,7 +320,6 @@ struct ModelGroupStatus: Identifiable, Equatable, Sendable {
     let isInstalled: Bool
     let totalBytes: Int64
     let missingFiles: [ModelManifest.FileEntry]
-    let customFilename: String?
 }
 
 struct ModelDownloadProgress: Equatable, Sendable {
@@ -135,13 +346,12 @@ struct ModelDownloadProgress: Equatable, Sendable {
 }
 
 /// Manages local model verification, Hugging Face / ModelScope speed probing & failover,
-/// resumable `.part` downloads, and `bpe.vocab` provisioning.
+/// and resumable `.part` downloads for SameWave v2 models.
 @MainActor
 @Observable
 final class ModelManager {
     private let settings: EngineSettings
     private(set) var groupStatuses: [ModelGroupStatus] = []
-    private(set) var availableGGUFModels: [String] = [ModelManifest.qwenFilename]
     private(set) var downloadProgress = ModelDownloadProgress()
     private(set) var activeDownloadTask: Task<Void, Never>?
     private var retiringDownloadTask: Task<Void, Never>?
@@ -166,10 +376,6 @@ final class ModelManager {
         missingRequiredGroups.flatMap(\.missingFiles).reduce(0) { $0 + $1.expectedBytes }
     }
 
-    var missingDownloadFiles: [ModelManifest.FileEntry] {
-        missingRequiredGroups.flatMap(\.missingFiles)
-    }
-
     var isDownloading: Bool {
         switch downloadProgress.state {
         case .probing, .downloading: true
@@ -179,37 +385,27 @@ final class ModelManager {
 
     func refreshStatus() {
         let dir = settings.modelsDirectoryURL
-        let fm = FileManager.default
+        let resolvedASR = settings.resolvedASRTier
+        let resolvedMT = settings.resolvedTranslationTier
         let requiredSet = Set(ModelManifest.requiredGroups(
+            resolvedASRTier: resolvedASR,
+            resolvedTranslationTier: resolvedMT,
             translateToChinese: settings.translateToChinese,
             draftTranslationEnabled: settings.draftTranslationEnabled,
-            speakerLabelsEnabled: settings.needsDiarization
+            speakerLabelsEnabled: settings.needsDiarization,
+            liveRollingRefinementEnabled: settings.liveRollingRefinementEnabled,
+            liveRollingRefinerBackend: settings.liveRollingRefinerBackend
         ))
+        let displayGroups = ModelManifest.relevantGroups(
+            resolvedASRTier: resolvedASR,
+            resolvedTranslationTier: resolvedMT,
+            translateToChinese: settings.translateToChinese,
+            liveRollingRefinerBackend: settings.liveRollingRefinerBackend
+        )
 
         var statuses: [ModelGroupStatus] = []
-        for group in ModelManifest.GroupID.allCases {
+        for group in displayGroups {
             let isRequired = requiredSet.contains(group)
-            if group == .qwen && settings.commitModelFilename != ModelManifest.qwenFilename {
-                let customURL = dir.appending(path: settings.commitModelFilename)
-                let exists = fm.fileExists(atPath: customURL.path)
-                let size = (try? fm.attributesOfItem(atPath: customURL.path)[.size] as? Int64) ?? 0
-                statuses.append(ModelGroupStatus(
-                    group: .qwen,
-                    isRequired: isRequired,
-                    isInstalled: exists,
-                    totalBytes: size,
-                    missingFiles: exists ? [] : [
-                        ModelManifest.FileEntry(
-                            group: .qwen,
-                            relativePath: settings.commitModelFilename,
-                            expectedBytes: 0
-                        ),
-                    ],
-                    customFilename: settings.commitModelFilename
-                ))
-                continue
-            }
-
             let entries = ModelManifest.files(in: group)
             var missing: [ModelManifest.FileEntry] = []
             for entry in entries {
@@ -223,40 +419,16 @@ final class ModelManager {
                 isRequired: isRequired,
                 isInstalled: missing.isEmpty,
                 totalBytes: entries.reduce(0) { $0 + $1.expectedBytes },
-                missingFiles: missing,
-                customFilename: nil
+                missingFiles: missing
             ))
         }
         groupStatuses = statuses
-
-        // Ensure `bpe.vocab` is provisioned whenever Parakeet `tokens.txt` is already on disk.
-        let tokensURL = dir.appending(path: ModelManifest.parakeetTokensRelativePath)
-        if fm.fileExists(atPath: tokensURL.path) {
-            _ = try? ParakeetBPEVocabGenerator.ensureBPEVocab(fromTokensURL: tokensURL)
-        }
-
-        discoverAvailableGGUFModels(in: dir)
     }
 
-    private func discoverAvailableGGUFModels(in directory: URL) {
-        let fm = FileManager.default
-        var found: [String] = []
-        if let items = try? fm.contentsOfDirectory(atPath: directory.path) {
-            found = items
-                .filter { $0.lowercased().hasSuffix(".gguf") && !$0.hasSuffix(".part") }
-                .sorted()
-        }
-        if !found.contains(ModelManifest.qwenFilename) {
-            found.insert(ModelManifest.qwenFilename, at: 0)
-        }
-        if !found.contains(settings.commitModelFilename) {
-            found.append(settings.commitModelFilename)
-        }
-        availableGGUFModels = found
-    }
-
-    static func isFileValid(atPath path: String, expectedBytes: Int64) -> Bool {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+    nonisolated static func isFileValid(atPath path: String, expectedBytes: Int64) -> Bool {
+        let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: resolvedPath),
+              (attrs[.type] as? FileAttributeType) == .typeRegular,
               let size = attrs[.size] as? Int64 else {
             return false
         }
@@ -266,20 +438,16 @@ final class ModelManager {
         return size > 0
     }
 
-    /// Download all missing required models (or all 5 default models when `includeOptional` is true).
+    /// Download all missing required models (or all currently displayed models when `includeOptional` is true).
     func startDownload(includeOptional: Bool = false) {
         guard !isDownloading else { return }
         refreshStatus()
 
         let entries: [ModelManifest.FileEntry]
         if includeOptional {
-            entries = groupStatuses
-                .filter { $0.customFilename == nil }
-                .flatMap(\.missingFiles)
+            entries = groupStatuses.flatMap(\.missingFiles)
         } else {
-            entries = missingRequiredGroups
-                .filter { $0.customFilename == nil }
-                .flatMap(\.missingFiles)
+            entries = missingRequiredGroups.flatMap(\.missingFiles)
         }
 
         guard !entries.isEmpty else {
@@ -393,7 +561,7 @@ final class ModelManager {
                     return
                 }
                 downloadProgress.activeMirrorName = mirror.name
-                let url = "\(mirror.baseURL)/\(entry.relativePath)"
+                let url = entry.downloadURL(for: mirror)
                 let beforeBytes = Self.fileSize(at: partURL)
                 let finishedSnapshot = finishedBytes
                 let sessionSnapshot = sessionFetchedBytes
@@ -459,11 +627,6 @@ final class ModelManager {
 
             finishedBytes += entry.expectedBytes
             downloadProgress.downloadedBytes = finishedBytes
-        }
-
-        let tokensURL = modelsDir.appending(path: ModelManifest.parakeetTokensRelativePath)
-        if FileManager.default.fileExists(atPath: tokensURL.path) {
-            _ = try? ParakeetBPEVocabGenerator.ensureBPEVocab(fromTokensURL: tokensURL)
         }
 
         guard downloadAttemptID == attempt else { return }
@@ -615,7 +778,7 @@ struct URLSessionModelDownloader: ModelFileDownloader {
     }
 
     func probeSpeed(mirror: ModelManifest.Mirror) async -> Double {
-        guard let url = URL(string: "\(mirror.baseURL)/\(ModelManifest.probeRelativePath)") else {
+        guard let url = URL(string: ModelManifest.probeEntry.downloadURL(for: mirror)) else {
             return 0.0
         }
         var request = URLRequest(url: url)

@@ -11,32 +11,36 @@ enum LocalPipelineError: LocalizedError {
     }
 }
 
-/// Captures a snapshot of active settings and vocabulary to spin up one live local 5-model session.
+/// Captures a snapshot of active settings and vocabulary to spin up one live local v2 session.
 struct LocalPipelineConfiguration: Sendable {
     let modelsDirectoryURL: URL
+    let resolvedASRTier: ASRTier
+    let resolvedTranslationTier: LocalTranslationTier
     let translateToChinese: Bool
     let draftTranslationEnabled: Bool
     let commitModelFilename: String
+    let smartTurnEnabled: Bool
     let needsDiarization: Bool
     let speakerTrackerConfig: SpeakerTrackerConfig
     let initialSpeakerTracker: SpeakerTracker?
     let vadChunkedConfig: VadChunkedConfig
-    let vadMinSilenceSeconds: Double
     let translationSchedulerConfig: TranslationSchedulerConfig
     let powerSavingMode: Bool
     let latencyEventLogEnabled: Bool
     let vocabulary: [String]
+    let meetingTopic: String?
     let captureClock: MeetingCaptureClock
     let initialNextSentenceID: Int
     let restoredSections: [Section]
 }
 
 /// Manages one audio channel (`system` or `microphone`) with its own `AudioResampler`,
-/// `SileroVADEngine`, `VadChunkedASR`, `SentenceTracker`, and (for system audio) provisional
-/// + final `SpeakerDiarizer` scheduling — all sharing one `ParakeetRecognizer` instance.
+/// `SileroVADEngine`, `VadChunkedASR` (with CausalSpeechAGC, Smart Turn v3.2, and 20s soft-split),
+/// `SentenceTracker`, and (for system audio) provisional + final `SpeakerDiarizer` scheduling —
+/// all sharing one serialized `MLXAudioRuntime` instance.
 actor AudioChannelProcessor {
     private static let sampleRate: Double = 16_000.0
-    private static let recentCapacity = 5 * 16_000   // 5 s ring buffer for 1.5 s peek windows
+    private static let recentCapacity = 5 * 16_000   // 5 s ring buffer of pre-AGC raw audio for 1.5 s peek windows
     private static let peekWindowSamples = 24_000    // 1.5 s
     private static let peekEverySeconds = 1.5
 
@@ -54,7 +58,8 @@ actor AudioChannelProcessor {
     private let diarizeQueue: CoalescingJobQueue<DiarizeKey, DiarizeTag>?
     private let eventLog: LatencyEventLog?
 
-    private var recentSamples: [Float] = []
+    /// Pre-AGC raw 16 kHz ring buffer kept strictly separate from AGC-conditioned ASR audio.
+    private var recentRawSamples: [Float] = []
     private var lastFedEndSeconds: Double
     private var lastPeek: (segmentID: Int, elapsedSeconds: Double)?
 
@@ -62,7 +67,8 @@ actor AudioChannelProcessor {
         defaultSpeaker: Speaker,
         captureClock: MeetingCaptureClock,
         vad: any VADEngine,
-        recognizer: any OfflineASRRecognizer,
+        recognizer: any StreamingASRBackend,
+        turnDetector: (any TurnEndDetector)?,
         vadConfig: VadChunkedConfig,
         segmentIDAllocator: SentenceIDAllocator,
         idAllocator: SentenceIDAllocator,
@@ -76,6 +82,7 @@ actor AudioChannelProcessor {
         self.asr = VadChunkedASR(
             vad: vad,
             recognizer: recognizer,
+            turnDetector: turnDetector,
             config: vadConfig,
             segmentIDAllocator: segmentIDAllocator,
             clockOriginOffsetSeconds: captureClock.baseOffsetSeconds
@@ -94,9 +101,9 @@ actor AudioChannelProcessor {
 
         lastFedEndSeconds = chunkEndSeconds
         if diarizer != nil {
-            recentSamples.append(contentsOf: pcm16k)
-            if recentSamples.count > Self.recentCapacity {
-                recentSamples.removeFirst(recentSamples.count - Self.recentCapacity)
+            recentRawSamples.append(contentsOf: pcm16k)
+            if recentRawSamples.count > Self.recentCapacity {
+                recentRawSamples.removeFirst(recentRawSamples.count - Self.recentCapacity)
             }
         }
 
@@ -123,6 +130,7 @@ actor AudioChannelProcessor {
                     "end": String(format: "%.2f", update.endSeconds),
                     "committed": "\(update.committed.count)",
                     "tentative": "\(update.tentative.count)",
+                    "upgraded": update.isUpgradedFinal ? "1" : "0",
                 ])
             }
             // Record authoritative segment times before dispatching sentence events.
@@ -141,12 +149,12 @@ actor AudioChannelProcessor {
             }
 
             guard let diarizer, let diarizeQueue else { continue }
-            if update.isFinal, let samples = update.samples {
+            if update.isFinal, let rawSamples = update.samples {
                 let segID = update.segmentID
                 let scheduler = self.scheduler
                 let eventLog = self.eventLog
                 await diarizeQueue.submit(.init(key: nil, tag: .work) {
-                    let speakerUpdates = await diarizer.labelSegment(segmentID: segID, samples: samples)
+                    let speakerUpdates = await diarizer.labelSegment(segmentID: segID, samples: rawSamples)
                     for item in speakerUpdates {
                         await scheduler.setSegmentSpeakers(segmentID: item.segmentID, spans: item.spans)
                     }
@@ -176,12 +184,12 @@ actor AudioChannelProcessor {
            elapsed - prev.elapsedSeconds < Self.peekEverySeconds {
             return
         }
-        // Align the 1.5s peek window to `update.endSeconds` in shared stream time.
+        // Align the 1.5s pre-AGC raw peek window to `update.endSeconds` in shared stream time.
         let lagSamples = max(0, Int(((lastFedEndSeconds - update.endSeconds) * Self.sampleRate).rounded()))
-        let endIndex = recentSamples.count - lagSamples
+        let endIndex = recentRawSamples.count - lagSamples
         guard endIndex >= Self.peekWindowSamples else { return }
         let startIndex = endIndex - Self.peekWindowSamples
-        let window = Array(recentSamples[startIndex..<endIndex])
+        let window = Array(recentRawSamples[startIndex..<endIndex])
         lastPeek = (update.segmentID, elapsed)
 
         let segID = update.segmentID
@@ -225,18 +233,21 @@ final class AudioChannelFeed: Sendable {
     }
 }
 
-/// Owns the live 5-model local inference stack for an active meeting session:
-/// Silero VAD -> shared Parakeet-TDT (with hotwords) -> TitaNet diarization (system only) ->
-/// Opus-MT draft + Qwen3.5-2B (`llama-server`) incremental/final translation -> SubtitleBoard.
+/// Owns the live v2 local inference stack for an active meeting session:
+/// Causal Speech AGC + Silero VAD + Smart Turn v3.2 -> MLX Apple Metal ASR (Two-Pass Parakeet v3 +
+/// Qwen3-ASR 1.7B, or Lightweight Qwen3-ASR 0.6B) -> TitaNet pre-AGC diarization (system only) ->
+/// Opus-MT draft + Hy-MT3 (`llama-server`, KV cached) translation -> SubtitleBoard.
 actor LocalSpeechPipeline {
     private let config: LocalPipelineConfiguration
     private let llamaManager: LlamaServerManager
     private let onStatus: @Sendable (String) async -> Void
     private let onBoardPublish: @Sendable (SubtitleBoardSnapshot) async -> Void
 
-    private var recognizer: ParakeetRecognizer?
+    private var mlxRuntime: MLXAudioRuntime?
+    private var asrBackend: (any StreamingASRBackend)?
+    private var turnDetector: (any TurnEndDetector)?
     private var draftTranslator: OpusMTTranslator?
-    private var llmTranslator: QwenIncrementalTranslator?
+    private var llmTranslator: LocalLLMTranslator?
     private var diarizer: SpeakerDiarizer?
     private var scheduler: TranslationScheduler?
     private var idAllocator: SentenceIDAllocator?
@@ -251,6 +262,7 @@ actor LocalSpeechPipeline {
     private var microphoneProcessor: AudioChannelProcessor?
     private let segmentIDAllocator: SentenceIDAllocator
     private var latestVocabulary: [String]
+    private var latestTopic: String?
 
     private var isStarted = false
 
@@ -265,6 +277,7 @@ actor LocalSpeechPipeline {
         self.onStatus = onStatus
         self.onBoardPublish = onBoardPublish
         self.latestVocabulary = config.vocabulary
+        self.latestTopic = config.meetingTopic
         let maxRestored = config.restoredSections.compactMap(\.segmentID).max() ?? -2
         self.segmentIDAllocator = SentenceIDAllocator(startingAt: max(0, maxRestored + 1))
     }
@@ -277,25 +290,29 @@ actor LocalSpeechPipeline {
 
         let dir = config.modelsDirectoryURL
         let fm = FileManager.default
-        let parakeetFiles = ParakeetRecognizer.ModelFiles(
-            encoder: dir.appending(path: ModelManifest.parakeetEncoderRelativePath),
-            decoder: dir.appending(path: ModelManifest.parakeetDecoderRelativePath),
-            joiner: dir.appending(path: ModelManifest.parakeetJoinerRelativePath),
-            tokens: dir.appending(path: ModelManifest.parakeetTokensRelativePath)
+        let resolvedASR = config.resolvedASRTier.resolved(powerSaving: config.powerSavingMode)
+        let parakeetDir = dir.appending(path: ModelManifest.parakeetV3Dir)
+        let qwenASRDir = dir.appending(
+            path: resolvedASR == .twoPassHighAccuracy
+                ? ModelManifest.qwen3ASR1_7BDir
+                : ModelManifest.qwen3ASR0_6BDir
         )
+        let smartTurnDir = dir.appending(path: ModelManifest.smartTurnDir)
         let titanetURL = dir.appending(path: ModelManifest.titanetFilename)
         let opusDir = dir.appending(path: ModelManifest.opusMTDir)
-        let qwenURL = dir.appending(path: config.commitModelFilename)
+        let mtModelURL = dir.appending(path: config.commitModelFilename)
 
         var missing: [String] = []
         let requiredGroups = ModelManifest.requiredGroups(
+            resolvedASRTier: resolvedASR,
+            resolvedTranslationTier: config.resolvedTranslationTier,
             translateToChinese: config.translateToChinese,
             draftTranslationEnabled: false,
             speakerLabelsEnabled: config.needsDiarization
         )
         for group in requiredGroups {
-            if group == .qwen {
-                if !fm.fileExists(atPath: qwenURL.path) {
+            if group == .hyMT3_7B || group == .hyMT3_1_8B {
+                if !fm.fileExists(atPath: mtModelURL.path) {
                     missing.append(config.commitModelFilename)
                 }
                 continue
@@ -303,7 +320,7 @@ actor LocalSpeechPipeline {
             for entry in ModelManifest.files(in: group) {
                 let path = dir.appending(path: entry.relativePath).path
                 if !fm.fileExists(atPath: path) {
-                    missing.append(URL(fileURLWithPath: entry.relativePath).lastPathComponent)
+                    missing.append(entry.relativePath)
                 }
             }
         }
@@ -317,24 +334,26 @@ actor LocalSpeechPipeline {
             eventLog = try? LatencyEventLog(fileURL: logFile)
         }
 
-        // 1. Start bundled llama-server if translating to Chinese.
-        var llmTranslator: QwenIncrementalTranslator?
+        // 1. Start bundled llama-server with KV prompt caching if translating to Chinese.
+        var llmTranslator: LocalLLMTranslator?
         var draftTranslator: OpusMTTranslator?
         if config.translateToChinese {
             await onStatus(String(localized: "Loading local translation model…"))
             let port = try await llamaManager.start(config: .init(
-                modelURL: qwenURL,
+                modelURL: mtModelURL,
                 nGPULayers: 99,
                 contextSize: 4096,
-                threads: 2,
-                promptCache: false,
+                threads: config.powerSavingMode ? 2 : 4,
+                promptCache: true,
+                cacheRAMMiB: 2048,
                 startupTimeoutSeconds: 120
             ))
-            let client = LlamaCompletionClient(port: port, cachePrompt: false)
-            llmTranslator = QwenIncrementalTranslator(
+            let client = LlamaTranslationClient(port: port, cachePrompt: true)
+            llmTranslator = LocalLLMTranslator(
                 backend: client,
-                compact: config.powerSavingMode,
-                vocabulary: latestVocabulary
+                family: LocalLLMFamily.detect(fromModelFilename: config.commitModelFilename),
+                vocabulary: latestVocabulary,
+                meetingTopic: latestTopic
             )
 
             if config.draftTranslationEnabled {
@@ -355,15 +374,35 @@ actor LocalSpeechPipeline {
             }
         }
 
-        // 2. Load single shared Parakeet-TDT model (always ready for live hotword updates).
-        await onStatus(String(localized: "Loading speech recognition model…"))
-        let recognizer = try ParakeetRecognizer(
-            files: parakeetFiles,
-            hotwords: latestVocabulary,
-            hotwordsScore: 2.5,
-            numThreads: 2,
+        // 2. Load serialized Apple Silicon Metal MLX ASR + optional Smart Turn v3.2.
+        await onStatus(String(localized: "Loading speech recognition models…"))
+        let runtime = MLXAudioRuntime(powerSaving: config.powerSavingMode)
+        let smartTurnAvailable = config.smartTurnEnabled
+            && ModelManifest.files(in: .smartTurn).allSatisfy {
+                ModelManager.isFileValid(
+                    atPath: dir.appending(path: $0.relativePath).path,
+                    expectedBytes: $0.expectedBytes
+                )
+            }
+        try await runtime.load(.init(
+            resolvedTier: resolvedASR,
+            parakeetDirectoryURL: resolvedASR == .twoPassHighAccuracy ? parakeetDir : nil,
+            qwenASRDirectoryURL: qwenASRDir,
+            smartTurnDirectoryURL: smartTurnAvailable ? smartTurnDir : nil,
+            vocabulary: latestVocabulary,
+            meetingTopic: latestTopic,
             powerSaving: config.powerSavingMode
+        ))
+        if !config.restoredSections.isEmpty {
+            await runtime.seedRollingContext(from: config.restoredSections.map(\.sourceText))
+        }
+        let asrBackend = MLXStreamingASRBackend(
+            runtime: runtime,
+            upgradesSegmentOnFinal: true
         )
+        let turnDetector: (any TurnEndDetector)? = await runtime.hasSmartTurn
+            ? MLXSmartTurnDetector(runtime: runtime)
+            : nil
 
         // 3. Load TitaNet speaker embedder for system audio diarization only when needed.
         var diarizer: SpeakerDiarizer?
@@ -377,8 +416,6 @@ actor LocalSpeechPipeline {
             if let existing = config.initialSpeakerTracker {
                 initialTracker = existing.updatingConfig(config.speakerTrackerConfig)
             } else {
-                // On cold disk reload without voiceprints, continue speaker numbering past prior S<n>
-                // so newly heard speakers are never falsely aliased onto pre-restart speaker labels.
                 let priorMax = SpeakerTracker.highestRemoteSpeakerNumber(in: config.restoredSections)
                 initialTracker = SpeakerTracker(
                     config: config.speakerTrackerConfig,
@@ -406,7 +443,9 @@ actor LocalSpeechPipeline {
             await scheduler.seedRestored(config.restoredSections)
         }
 
-        self.recognizer = recognizer
+        self.mlxRuntime = runtime
+        self.asrBackend = asrBackend
+        self.turnDetector = turnDetector
         self.draftTranslator = draftTranslator
         self.llmTranslator = llmTranslator
         self.diarizer = diarizer
@@ -414,30 +453,33 @@ actor LocalSpeechPipeline {
         self.scheduler = scheduler
         self.isStarted = true
 
-        // Re-apply latestVocabulary in case an edit arrived while models were loading.
+        // Re-apply latestVocabulary and latestTopic in case an edit arrived while models were loading.
         let snapshotVocab = latestVocabulary
+        let snapshotTopic = latestTopic
         await draftTranslator?.updateVocabulary(snapshotVocab)
         llmTranslator?.updateVocabulary(snapshotVocab)
-        await recognizer.updateHotwords(snapshotVocab)
+        llmTranslator?.updateTopic(snapshotTopic)
+        await runtime.updateVocabulary(snapshotVocab)
+        await runtime.updateTopic(snapshotTopic)
     }
 
     func openSystemChannel() throws -> AudioChannelFeed {
         if let systemFeed { return systemFeed }
-        guard let recognizer, let idAllocator, let scheduler else {
+        guard let asrBackend, let idAllocator, let scheduler else {
             throw SherpaEngineError.initializationFailed("Pipeline not started")
         }
         let vadURL = config.modelsDirectoryURL.appending(path: ModelManifest.sileroVADFilename)
         let vad = try SileroVADEngine(
             modelURL: vadURL,
             threshold: 0.5,
-            minSilenceSeconds: config.vadMinSilenceSeconds,
             powerSaving: config.powerSavingMode
         )
         let processor = AudioChannelProcessor(
             defaultSpeaker: .remote,
             captureClock: config.captureClock,
             vad: vad,
-            recognizer: recognizer,
+            recognizer: asrBackend,
+            turnDetector: turnDetector,
             vadConfig: config.vadChunkedConfig,
             segmentIDAllocator: segmentIDAllocator,
             idAllocator: idAllocator,
@@ -463,21 +505,21 @@ actor LocalSpeechPipeline {
 
     func openMicrophoneChannel() throws -> AudioChannelFeed {
         if let microphoneFeed { return microphoneFeed }
-        guard let recognizer, let idAllocator, let scheduler else {
+        guard let asrBackend, let idAllocator, let scheduler else {
             throw SherpaEngineError.initializationFailed("Pipeline not started")
         }
         let vadURL = config.modelsDirectoryURL.appending(path: ModelManifest.sileroVADFilename)
         let vad = try SileroVADEngine(
             modelURL: vadURL,
             threshold: 0.5,
-            minSilenceSeconds: config.vadMinSilenceSeconds,
             powerSaving: config.powerSavingMode
         )
         let processor = AudioChannelProcessor(
             defaultSpeaker: .mine,
             captureClock: config.captureClock,
             vad: vad,
-            recognizer: recognizer,
+            recognizer: asrBackend,
+            turnDetector: turnDetector,
             vadConfig: config.vadChunkedConfig,
             segmentIDAllocator: segmentIDAllocator,
             idAllocator: idAllocator,
@@ -538,17 +580,23 @@ actor LocalSpeechPipeline {
         await scheduler?.publishNow()
     }
 
-    /// Update live vocabulary across Parakeet ASR hotwords, Opus-MT drafts, and Qwen live glossary.
+    /// Update live vocabulary across Qwen3-ASR context, Opus-MT drafts, and Hy-MT3 glossary immediately.
     func updateVocabulary(_ phrases: [String]) async {
         latestVocabulary = phrases
-        await recognizer?.updateHotwords(phrases)
+        await mlxRuntime?.updateVocabulary(phrases)
         await draftTranslator?.updateVocabulary(phrases)
         llmTranslator?.updateVocabulary(phrases)
     }
 
+    /// Update the 1-line meeting topic across Qwen3-ASR and local translation without reloading models.
+    func updateTopic(_ topic: String?) async {
+        latestTopic = topic
+        await mlxRuntime?.updateTopic(topic)
+        llmTranslator?.updateTopic(topic)
+    }
+
     /// Drain audio channels, finalize open VAD segments, wait for pending translations,
-    /// push the final board snapshot, and stop `llama-server`.
-    /// Returns completion flag plus exported `SpeakerTracker` state so Pause → Resume keeps voiceprints.
+    /// push the final board snapshot, unload MLX models, and stop `llama-server`.
     func finishAndStop(translationTimeout: Duration = .seconds(5)) async -> (translationsDone: Bool, speakerTracker: SpeakerTracker?) {
         systemFeed?.finish()
         microphoneFeed?.finish()
@@ -584,9 +632,12 @@ actor LocalSpeechPipeline {
 
         await eventLog?.close()
         eventLog = nil
+        await mlxRuntime?.unload()
         await llamaManager.stop()
 
-        recognizer = nil
+        mlxRuntime = nil
+        asrBackend = nil
+        turnDetector = nil
         draftTranslator = nil
         llmTranslator = nil
         diarizer = nil
@@ -613,8 +664,11 @@ actor LocalSpeechPipeline {
         await scheduler?.stop()
         await eventLog?.close()
         eventLog = nil
+        await mlxRuntime?.unload()
         await llamaManager.stop()
-        recognizer = nil
+        mlxRuntime = nil
+        asrBackend = nil
+        turnDetector = nil
         draftTranslator = nil
         llmTranslator = nil
         diarizer = nil

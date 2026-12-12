@@ -50,14 +50,16 @@ actor LlamaServerManager {
         let contextSize: Int
         let threads: Int
         let promptCache: Bool
+        let cacheRAMMiB: Int
         let startupTimeoutSeconds: TimeInterval
 
         init(
             modelURL: URL,
             nGPULayers: Int = 99,
             contextSize: Int = 4096,
-            threads: Int = 2,
-            promptCache: Bool = false,
+            threads: Int = 4,
+            promptCache: Bool = true,
+            cacheRAMMiB: Int = 2048,
             startupTimeoutSeconds: TimeInterval = 120
         ) {
             self.modelURL = modelURL
@@ -65,6 +67,7 @@ actor LlamaServerManager {
             self.contextSize = contextSize
             self.threads = threads
             self.promptCache = promptCache
+            self.cacheRAMMiB = cacheRAMMiB
             self.startupTimeoutSeconds = startupTimeoutSeconds
         }
     }
@@ -74,6 +77,7 @@ actor LlamaServerManager {
     private var activePort: Int?
     private var activeModelURL: URL?
     private var logFileURL: URL?
+    private var launchGeneration: UInt64 = 0
     private var status: LlamaServerStatus = .stopped
     private let onStatusChange: (@Sendable (LlamaServerStatus) -> Void)?
 
@@ -110,20 +114,34 @@ actor LlamaServerManager {
         return candidates.first { fm.isExecutableFile(atPath: $0.path) }
     }
 
-    /// Compute low-power CLI flags supported by this `llama-server` build based on `--help` output.
+    /// Compute performance, KV cache, and non-thinking CLI flags supported by this `llama-server` build
+    /// based on `--help` output.
     static func lowPowerArguments(
         threads: Int,
         promptCache: Bool,
+        cacheRAMMiB: Int = 2048,
         helpText: String
     ) -> [String] {
         var args: [String] = []
         if threads > 0 {
             args.append(contentsOf: ["-t", "\(threads)", "-tb", "\(threads)"])
         }
-        for (flag, value) in [("--poll", "0"), ("--cache-ram", "0"), ("--ctx-checkpoints", "0")] {
-            if promptCache && flag != "--poll" { continue }
-            if helpText.contains(flag) {
-                args.append(contentsOf: [flag, value])
+        if helpText.contains("--poll") {
+            args.append(contentsOf: ["--poll", "0"])
+        }
+        if helpText.contains("--reasoning") {
+            args.append(contentsOf: ["--reasoning", "off"])
+        }
+        if promptCache {
+            if helpText.contains("--cache-ram") {
+                args.append(contentsOf: ["--cache-ram", "\(max(128, cacheRAMMiB))"])
+            }
+        } else {
+            if helpText.contains("--cache-ram") {
+                args.append(contentsOf: ["--cache-ram", "0"])
+            }
+            if helpText.contains("--ctx-checkpoints") {
+                args.append(contentsOf: ["--ctx-checkpoints", "0"])
             }
         }
         return args
@@ -181,13 +199,35 @@ actor LlamaServerManager {
     /// Returns the loopback port on which the server is listening.
     @discardableResult
     func start(config: LaunchConfiguration) async throws -> Int {
+        try Task.checkCancellation()
         if let proc = process, proc.isRunning, let port = activePort,
-           activeModelURL == config.modelURL, await Self.isHealthy(port: port) {
-            setStatus(.running(port: port, modelName: config.modelURL.lastPathComponent))
-            return port
+           activeModelURL == config.modelURL {
+            let reuseGeneration = launchGeneration
+            let healthy = await Self.isHealthy(port: port)
+            try Task.checkCancellation()
+            guard launchGeneration == reuseGeneration else {
+                throw CancellationError()
+            }
+            if healthy, self.process === proc {
+                setStatus(.running(port: port, modelName: config.modelURL.lastPathComponent))
+                return port
+            }
         }
 
-        await stop()
+        // Claim a monotonic generation BEFORE any await so concurrent start()/stop() cannot interleave.
+        launchGeneration &+= 1
+        let myGeneration = launchGeneration
+
+        if let priorProc = detachCurrentProcess() {
+            await Self.terminateProcess(priorProc)
+            guard launchGeneration == myGeneration else {
+                throw CancellationError()
+            }
+            if Task.isCancelled {
+                setStatus(.stopped)
+                throw CancellationError()
+            }
+        }
 
         guard FileManager.default.fileExists(atPath: config.modelURL.path) else {
             let err = LlamaServerError.modelNotFound(config.modelURL.path)
@@ -216,6 +256,7 @@ actor LlamaServerManager {
         arguments.append(contentsOf: Self.lowPowerArguments(
             threads: config.threads,
             promptCache: config.promptCache,
+            cacheRAMMiB: config.cacheRAMMiB,
             helpText: helpText
         ))
 
@@ -247,21 +288,45 @@ actor LlamaServerManager {
         self.logFileURL = logURL
 
         do {
-            try await waitUntilHealthy(port: port, process: proc, timeoutSeconds: config.startupTimeoutSeconds)
+            try await waitUntilHealthy(
+                port: port,
+                process: proc,
+                generation: myGeneration,
+                timeoutSeconds: config.startupTimeoutSeconds
+            )
+            guard launchGeneration == myGeneration else {
+                detachIfMatches(proc)
+                await Self.terminateProcess(proc)
+                throw CancellationError()
+            }
             setStatus(.running(port: port, modelName: config.modelURL.lastPathComponent))
             return port
         } catch {
-            await stop()
-            setStatus(.failed(error.localizedDescription))
+            detachIfMatches(proc)
+            await Self.terminateProcess(proc)
+            if launchGeneration == myGeneration {
+                if error is CancellationError {
+                    setStatus(.stopped)
+                } else {
+                    setStatus(.failed(error.localizedDescription))
+                }
+            }
             throw error
         }
     }
 
-    private func waitUntilHealthy(port: Int, process: Process, timeoutSeconds: TimeInterval) async throws {
+    private func waitUntilHealthy(
+        port: Int,
+        process: Process,
+        generation: UInt64,
+        timeoutSeconds: TimeInterval
+    ) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeoutSeconds))
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
+            guard launchGeneration == generation else { throw CancellationError() }
             if await Self.isHealthy(port: port) {
+                guard launchGeneration == generation else { throw CancellationError() }
                 return
             }
             if !process.isRunning {
@@ -297,19 +362,34 @@ actor LlamaServerManager {
     }
 
     func stop() async {
-        guard let proc = process else {
-            activePID.withLock { $0 = nil }
-            activePort = nil
-            activeModelURL = nil
-            if case .running = status { setStatus(.stopped) }
-            else if case .starting = status { setStatus(.stopped) }
+        launchGeneration &+= 1
+        let stopGeneration = launchGeneration
+        guard let proc = detachCurrentProcess() else {
+            if status != .stopped { setStatus(.stopped) }
             return
         }
+        await Self.terminateProcess(proc)
+        if launchGeneration == stopGeneration {
+            setStatus(.stopped)
+        }
+    }
+
+    private func detachCurrentProcess() -> Process? {
+        let proc = process
         process = nil
         activePID.withLock { $0 = nil }
         activePort = nil
         activeModelURL = nil
+        return proc
+    }
 
+    private func detachIfMatches(_ proc: Process) {
+        if process === proc {
+            _ = detachCurrentProcess()
+        }
+    }
+
+    private static func terminateProcess(_ proc: Process) async {
         if proc.isRunning {
             proc.terminate()
             let deadline = ContinuousClock.now.advanced(by: .seconds(2))
@@ -321,7 +401,6 @@ actor LlamaServerManager {
             }
             proc.waitUntilExit()
         }
-        setStatus(.stopped)
     }
 
     /// Synchronous termination safe for `applicationWillTerminate` (no actor hop before exit).

@@ -362,6 +362,7 @@ struct VocabularyGenerator {
         return !trimmed.isEmpty
             && trimmed.count <= maximumPhraseCharacters
             && !trimmed.contains(where: \.isNewline)
+            && VocabularyEntry.parse(trimmed) != nil
     }
 
     private static func failureMessage(for error: Error) -> String {

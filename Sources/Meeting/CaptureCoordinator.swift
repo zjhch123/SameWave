@@ -1,15 +1,21 @@
 import Foundation
 import Observation
 
-/// Orchestrates the meeting lifecycle and the local 5-model capture → Silero VAD →
-/// shared Parakeet-TDT → TitaNet diarization → Opus-MT / Qwen3.5-2B translation →
-/// SwiftData persistence pipeline.
+/// Orchestrates the meeting lifecycle and the local v2 capture -> Causal AGC / Silero VAD /
+/// Smart Turn v3.2 -> MLX Apple Metal ASR -> TitaNet pre-AGC diarization -> Opus-MT / Hy-MT3
+/// translation -> optional Live Rolling AI Refinement -> SwiftData persistence pipeline.
 @MainActor
 @Observable
 final class CaptureCoordinator {
     let engineSettings: EngineSettings
     let modelManager: ModelManager
+    let liveRollingRefiner = LiveRollingRefiner()
     private(set) var llamaServerStatus: LlamaServerStatus = .stopped
+    private(set) var rollingLlamaServerStatus: LlamaServerStatus = .stopped
+    var hasRunningLocalServers: Bool {
+        llamaServerStatus != .stopped || rollingLlamaServerStatus != .stopped
+    }
+    var showLiveRefined: Bool = true
 
     var translateToChinese: Bool {
         get { engineSettings.translateToChinese }
@@ -58,6 +64,7 @@ final class CaptureCoordinator {
     private static let selectedMeetingKey = "selectedMeetingID"
     var history: MeetingHistoryStore?
     var insights: InsightEngine?
+    var aiSettings: AISettings?
     private(set) var refinements: [UUID: MeetingRefinementController] = [:]
     @ObservationIgnored private var vocabularyEditors: [UUID: VocabularyEditorStore] = [:]
 
@@ -70,7 +77,21 @@ final class CaptureCoordinator {
     var globalVocabulary: [String] { speechVocabularySettings.phrases }
     var selectedRecordID: UUID? { selectedHistoryRecord?.id ?? activeRecordID }
 
+    var canShowLiveRollingRefinementControls: Bool {
+        if engineSettings.liveRollingRefinerBackend.isLocal { return true }
+        return aiSettings?.isEnabled == true
+    }
+
+    var prefersRefinedInLiveDisplay: Bool {
+        showLiveRefined && store.hasRefinedSections
+    }
+
     private var llamaManager: LlamaServerManager?
+    private var rollingLlamaManager: LlamaServerManager?
+    private var rollingSetupTask: Task<Void, Never>?
+    private var rollingSetupGeneration: UInt64 = 0
+    private var rollingServerStarter: (@Sendable (LlamaServerManager.LaunchConfiguration) async throws -> Int)?
+    private var activeCaptureClock: MeetingCaptureClock?
     private var pipeline: LocalSpeechPipeline?
     private(set) var meetingSpeakerTracker: SpeakerTracker?
     private var activeTeardownTask: Task<Bool, Never>?
@@ -113,6 +134,11 @@ final class CaptureCoordinator {
                 self?.llamaServerStatus = status
             }
         }
+        self.rollingLlamaManager = LlamaServerManager { [weak self] status in
+            Task { @MainActor [weak self] in
+                self?.rollingLlamaServerStatus = status
+            }
+        }
         self.speechVocabularySettings.onChange = { [weak self] _ in
             self?.pushLiveVocabularyUpdate()
         }
@@ -122,11 +148,59 @@ final class CaptureCoordinator {
         store.paragraphConfig = engineSettings.paragraphConfig
     }
 
-    /// Push merged meeting + personal vocabulary to both Parakeet hotwords and Qwen live glossary.
+    /// Push merged meeting + personal vocabulary to Qwen3-ASR context, Opus-MT drafts,
+    /// Hy-MT3 glossary, and Live Rolling Refinement.
     func pushLiveVocabularyUpdate() {
-        guard let pipeline else { return }
         let effective = activeRecord?.effectiveVocabulary(global: globalVocabulary) ?? globalVocabulary
+        liveRollingRefiner.updateVocabulary(effective)
+        guard let pipeline else { return }
         Task { await pipeline.updateVocabulary(effective) }
+    }
+
+    /// Push updated meeting topic into active ASR, local translation, and live rolling refinement.
+    func pushLiveTopicUpdate() {
+        let topic = activeRecord.flatMap { $0.hasTitle ? $0.displayTitle : nil }
+        liveRollingRefiner.updateTopic(topic)
+        guard let pipeline else { return }
+        Task { await pipeline.updateTopic(topic) }
+    }
+
+    /// Toggle Live Auto-Refine on/off (even during an active recording).
+    func setLiveRollingRefinementEnabled(_ enabled: Bool) async {
+        engineSettings.liveRollingRefinementEnabled = enabled
+        modelManager.refreshStatus()
+        guard sessionState == .recording else { return }
+        if enabled {
+            launchLiveRollingRefinerSetup(expectedSessionID: sessionID)
+        } else {
+            invalidateRollingSetup()
+            liveRollingRefiner.cancelAll()
+            await rollingLlamaManager?.stop()
+        }
+    }
+
+    /// Switch Live Auto-Refine backend cleanly (cancels stale work, stops any unused local server,
+    /// and reconfigures immediately if recording).
+    func setLiveRollingRefinerBackend(_ backend: LiveRollingRefinerBackend) async {
+        guard engineSettings.liveRollingRefinerBackend != backend else { return }
+        engineSettings.liveRollingRefinerBackend = backend
+        modelManager.refreshStatus()
+        let myGen = invalidateRollingSetup()
+        liveRollingRefiner.cancelAll()
+        await rollingLlamaManager?.stop()
+        guard rollingSetupGeneration == myGen,
+              engineSettings.liveRollingRefinerBackend == backend,
+              sessionState == .recording,
+              engineSettings.liveRollingRefinementEnabled else { return }
+        launchLiveRollingRefinerSetup(expectedSessionID: sessionID)
+    }
+
+    @discardableResult
+    private func invalidateRollingSetup() -> UInt64 {
+        rollingSetupGeneration &+= 1
+        rollingSetupTask?.cancel()
+        rollingSetupTask = nil
+        return rollingSetupGeneration
     }
 
     /// One editing session per meeting, independent of the sheet lifecycle.
@@ -160,12 +234,21 @@ final class CaptureCoordinator {
 
     func cancelAIWork() {
         insights?.cancelAll()
+        if !engineSettings.liveRollingRefinerBackend.isLocal {
+            invalidateRollingSetup()
+        }
+        if liveRollingRefiner.activeBackendIsLocal == false {
+            liveRollingRefiner.cancelAll()
+        }
         for refinement in refinements.values { refinement.invalidate() }
         for editor in vocabularyEditors.values { editor.importer.stop() }
     }
 
     func backgroundActivity(for meetingID: UUID) -> String? {
         var activities: [String] = []
+        if meetingID == activeRecordID && liveRollingRefiner.isRefining {
+            activities.append(String(localized: "Live auto-refining"))
+        }
         if refinements[meetingID]?.isRefining == true { activities.append(String(localized: "Refining transcript")) }
         if refinements[meetingID]?.isGeneratingTitle == true { activities.append(String(localized: "Generating title")) }
         if insights?.isWorking(on: meetingID) == true { activities.append(String(localized: "Generating insights")) }
@@ -232,6 +315,7 @@ final class CaptureCoordinator {
         sessionState = .recording
         statusMessage = listeningStatusText()
         startAutosave()
+        launchLiveRollingRefinerSetup(expectedSessionID: expectedSessionID)
     }
 
     @discardableResult
@@ -314,6 +398,7 @@ final class CaptureCoordinator {
         sessionState = .recording
         statusMessage = listeningStatusText()
         startAutosave()
+        launchLiveRollingRefinerSetup(expectedSessionID: expectedSessionID)
     }
 
     func stop() async {
@@ -488,23 +573,31 @@ final class CaptureCoordinator {
             await abortPipelines()
             return persistNow()
         case .pausing, .stopping:
+            invalidateRollingSetup()
+            liveRollingRefiner.cancelAll()
             if let teardown = activeTeardownTask {
                 let saved = await teardown.value
                 await llamaManager?.stop()
+                await rollingLlamaManager?.stop()
                 return saved
             }
             let saved = persistNow()
             await llamaManager?.stop()
+            await rollingLlamaManager?.stop()
             return saved
         case .paused, .idle:
+            invalidateRollingSetup()
+            liveRollingRefiner.cancelAll()
             let saved = persistNow()
             await llamaManager?.stop()
+            await rollingLlamaManager?.stop()
             return saved
         }
     }
 
     func terminateExternalProcesses() {
         llamaManager?.terminateImmediately()
+        rollingLlamaManager?.terminateImmediately()
     }
 
     /// Pure policy helper verifying whether microphone capture should open given source mode & mute state.
@@ -530,21 +623,26 @@ final class CaptureCoordinator {
         guard let llamaManager else { return }
         store.paragraphConfig = engineSettings.paragraphConfig
         let effectiveVocabulary = activeRecord?.effectiveVocabulary(global: globalVocabulary) ?? globalVocabulary
+        let meetingTopic = activeRecord.flatMap { $0.hasTitle ? $0.displayTitle : nil }
         let captureClock = MeetingCaptureClock(baseOffsetSeconds: clockOffsetSeconds)
+        activeCaptureClock = captureClock
         let pipelineConfig = LocalPipelineConfiguration(
             modelsDirectoryURL: engineSettings.modelsDirectoryURL,
+            resolvedASRTier: engineSettings.resolvedASRTier,
+            resolvedTranslationTier: engineSettings.resolvedTranslationTier,
             translateToChinese: translateToChinese,
             draftTranslationEnabled: engineSettings.draftTranslationEnabled,
             commitModelFilename: engineSettings.commitModelFilename,
+            smartTurnEnabled: engineSettings.smartTurnEnabled,
             needsDiarization: engineSettings.needsDiarization,
             speakerTrackerConfig: engineSettings.speakerTrackerConfig,
             initialSpeakerTracker: meetingSpeakerTracker,
             vadChunkedConfig: engineSettings.vadChunkedConfig,
-            vadMinSilenceSeconds: engineSettings.asrMinSilenceSeconds,
             translationSchedulerConfig: engineSettings.translationSchedulerConfig,
             powerSavingMode: engineSettings.powerSavingMode,
             latencyEventLogEnabled: engineSettings.latencyEventLogEnabled,
             vocabulary: effectiveVocabulary,
+            meetingTopic: meetingTopic,
             captureClock: captureClock,
             initialNextSentenceID: store.nextSectionID,
             restoredSections: restoredSections
@@ -564,6 +662,10 @@ final class CaptureCoordinator {
                     guard let self, self.sessionID == expectedSessionID else { return }
                     self.store.applyBoardSnapshot(snapshot)
                     self.tickInsights()
+                    self.liveRollingRefiner.tick(
+                        sections: self.store.sections,
+                        segmentTimes: self.store.segmentTimes
+                    )
                 }
             }
         )
@@ -675,6 +777,9 @@ final class CaptureCoordinator {
     ) async -> Bool {
         autosaveTask?.cancel()
         autosaveTask = nil
+        invalidateRollingSetup()
+        liveRollingRefiner.cancelAll()
+        activeCaptureClock = nil
 
         systemCaptureID = nil
         microphoneCaptureID = nil
@@ -685,18 +790,24 @@ final class CaptureCoordinator {
 
         let currentPipeline = pipeline
         pipeline = nil
+        var translationsDone = true
         if let currentPipeline {
             let result = await currentPipeline.finishAndStop(translationTimeout: translationTimeout)
             applyFinishedSpeakerTracker(result.speakerTracker, preserve: preserveSpeakerTracker)
-            return result.translationsDone
+            translationsDone = result.translationsDone
+        } else {
+            applyFinishedSpeakerTracker(nil, preserve: preserveSpeakerTracker)
         }
-        applyFinishedSpeakerTracker(nil, preserve: preserveSpeakerTracker)
-        return true
+        await rollingLlamaManager?.stop()
+        return translationsDone
     }
 
     private func abortPipelines() async {
         autosaveTask?.cancel()
         autosaveTask = nil
+        invalidateRollingSetup()
+        liveRollingRefiner.cancelAll()
+        activeCaptureClock = nil
 
         systemCaptureID = nil
         microphoneCaptureID = nil
@@ -708,6 +819,169 @@ final class CaptureCoordinator {
         let currentPipeline = pipeline
         pipeline = nil
         await currentPipeline?.abort()
+        await rollingLlamaManager?.stop()
+    }
+
+    private func launchLiveRollingRefinerSetup(expectedSessionID: UUID) {
+        let myGen = invalidateRollingSetup()
+        rollingSetupTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.configureLiveRollingRefinerIfActive(
+                expectedSessionID: expectedSessionID,
+                generation: myGen
+            )
+            guard !Task.isCancelled,
+                  self.rollingSetupGeneration == myGen,
+                  self.sessionID == expectedSessionID,
+                  self.sessionState == .recording else { return }
+            self.liveRollingRefiner.tick(
+                sections: self.store.sections,
+                segmentTimes: self.store.segmentTimes,
+                currentTimeSeconds: self.activeCaptureClock?.nowSeconds() ?? self.elapsedSeconds
+            )
+        }
+    }
+
+    /// Test helper enabling deterministic interleaving verification of rolling setup generation guards.
+    func setRollingServerStarterForTesting(
+        _ starter: (@Sendable (LlamaServerManager.LaunchConfiguration) async throws -> Int)?
+    ) {
+        rollingServerStarter = starter
+    }
+
+    func launchRollingSetupForTesting(recordingSession: Bool = true) {
+        if recordingSession {
+            sessionState = .recording
+        }
+        launchLiveRollingRefinerSetup(expectedSessionID: sessionID)
+    }
+
+    private func configureLiveRollingRefinerIfActive(
+        expectedSessionID: UUID,
+        generation: UInt64
+    ) async {
+        guard !Task.isCancelled, rollingSetupGeneration == generation else { return }
+        guard engineSettings.liveRollingRefinementEnabled,
+              canShowLiveRollingRefinementControls,
+              sessionID == expectedSessionID,
+              sessionState == .recording else {
+            liveRollingRefiner.cancelAll()
+            await rollingLlamaManager?.stop()
+            return
+        }
+
+        let backendChoice = engineSettings.liveRollingRefinerBackend
+        let backend: (any RollingRefinementBackend)?
+        switch backendChoice {
+        case .onlineAI:
+            if let aiSettings, let provider = aiSettings.makeProvider() {
+                backend = OnlineRollingRefinementBackend(
+                    provider: provider,
+                    isAIEnabled: { @MainActor [weak aiSettings] in
+                        aiSettings?.isEnabled == true
+                    }
+                )
+            } else {
+                backend = nil
+            }
+        case .localQwen35_9B, .localGemma4_26B:
+            if let filename = backendChoice.modelFilename {
+                let modelURL = engineSettings.modelsDirectoryURL.appending(path: filename)
+                let launchConfig = LlamaServerManager.LaunchConfiguration(
+                    modelURL: modelURL,
+                    nGPULayers: 99,
+                    contextSize: 8192,
+                    threads: engineSettings.powerSavingMode ? 2 : 4,
+                    promptCache: true,
+                    cacheRAMMiB: 2048,
+                    startupTimeoutSeconds: 180
+                )
+                let port: Int?
+                if let starter = rollingServerStarter {
+                    port = try? await starter(launchConfig)
+                } else if let rollingLlamaManager,
+                          FileManager.default.fileExists(atPath: modelURL.path) {
+                    port = try? await rollingLlamaManager.start(config: launchConfig)
+                } else {
+                    port = nil
+                }
+                if let port {
+                    backend = LocalLlamaRollingRefinementBackend(
+                        port: port,
+                        family: LocalLLMFamily.detect(fromModelFilename: filename)
+                    )
+                } else {
+                    backend = nil
+                }
+            } else {
+                backend = nil
+            }
+        }
+
+        // Superseded or cancelled tasks MUST exit immediately without touching the newer refiner or server.
+        guard !Task.isCancelled, rollingSetupGeneration == generation else { return }
+
+        guard sessionID == expectedSessionID,
+              sessionState == .recording,
+              engineSettings.liveRollingRefinementEnabled,
+              engineSettings.liveRollingRefinerBackend == backendChoice,
+              canShowLiveRollingRefinementControls,
+              let backend else {
+            liveRollingRefiner.cancelAll()
+            if backendChoice.isLocal {
+                await rollingLlamaManager?.stop()
+            }
+            return
+        }
+
+        let recordID = activeRecordID
+        let effectiveVocabulary = activeRecord?.effectiveVocabulary(global: globalVocabulary) ?? globalVocabulary
+        let meetingTopic = activeRecord.flatMap { $0.hasTitle ? $0.displayTitle : nil }
+        let alreadyRefinedSources = Dictionary(
+            uniqueKeysWithValues: store.sections.filter(\.hasRefinement).map { ($0.id, $0.sourceText) }
+        )
+
+        liveRollingRefiner.configure(
+            backend: backend,
+            translateToChinese: translateToChinese,
+            meetingTopic: meetingTopic,
+            vocabulary: effectiveVocabulary,
+            priorGlossaryJSON: activeRecord?.glossaryJSON,
+            alreadyRefinedSources: alreadyRefinedSources
+        ) { [weak self] updates, glossaryJSON in
+            guard let self, self.sessionID == expectedSessionID else { return .applied(0) }
+            var acceptedUpdates: [Int: SectionRefinementUpdate] = [:]
+            var persistPayload: [Int: (source: String, target: String?)] = [:]
+            for (sectionID, update) in updates {
+                guard let section = self.store.section(id: sectionID),
+                      section.contentState == .sealed,
+                      section.sourceText == update.originalSource else { continue }
+                acceptedUpdates[sectionID] = update
+                persistPayload[sectionID] = (source: update.refinedSource, target: update.refinedTarget)
+            }
+            guard !acceptedUpdates.isEmpty else { return .applied(0) }
+
+            // Persist atomically BEFORE mutating `store.sections` so a failed save never leaves
+            // live UI ahead of persisted history.
+            if let recordID, let history = self.history {
+                do {
+                    guard let owner = try history.record(id: recordID) else { return .applied(0) }
+                    try history.syncAndSaveLiveRollingRefinement(
+                        sections: self.store.sections,
+                        endedAt: self.currentEndedAt(),
+                        bySectionID: persistPayload,
+                        glossaryJSON: glossaryJSON,
+                        to: owner
+                    )
+                } catch {
+                    self.statusMessage = String(localized: "Live refinement save failed: \(error.localizedDescription)")
+                    return .persistenceFailed
+                }
+            }
+
+            let applied = self.store.applyRefinements(acceptedUpdates)
+            return .applied(applied.count)
+        }
     }
 
     private func stopMicrophoneCapture() async {
@@ -922,6 +1196,11 @@ final class CaptureCoordinator {
                 }
                 guard let self, self.sessionState == .recording else { continue }
                 self.tickInsights()
+                self.liveRollingRefiner.tick(
+                    sections: self.store.sections,
+                    segmentTimes: self.store.segmentTimes,
+                    currentTimeSeconds: self.activeCaptureClock?.nowSeconds() ?? self.elapsedSeconds
+                )
                 do {
                     try self.persistActiveRecord(status: .recording)
                 } catch {
@@ -979,7 +1258,9 @@ final class CaptureCoordinator {
                 startedAt: line.spokenAt,
                 segmentID: line.segmentId,
                 startOffsetSec: line.startOffsetSec,
-                endOffsetSec: line.endOffsetSec
+                endOffsetSec: line.endOffsetSec,
+                refinedSource: line.refinedSource,
+                refinedTarget: line.refinedTarget
             )
         }, translateToChinese: record.translateToChinese)
         sessionID = UUID()
@@ -1015,8 +1296,11 @@ final class CaptureCoordinator {
 
     private func resetSession(keepingTranscript: Bool) {
         if let id = activeRecordID { insights?.stopRecording(id) }
+        invalidateRollingSetup()
+        liveRollingRefiner.cancelAll()
         autosaveTask?.cancel()
         autosaveTask = nil
+        activeCaptureClock = nil
         meetingSpeakerTracker = nil
         sessionID = UUID()
         activeRecord = nil

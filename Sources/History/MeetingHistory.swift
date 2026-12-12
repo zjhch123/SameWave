@@ -279,6 +279,7 @@ final class MeetingHistoryStore {
             keptIds.insert(s.id)
             let who = s.speaker
             if let line = existing[s.id] {
+                let sourceChanged = line.sourceText != s.sourceText
                 line.speaker = who.persistedValue
                 line.sourceText = s.sourceText
                 line.targetText = s.targetText
@@ -287,13 +288,25 @@ final class MeetingHistoryStore {
                 line.segmentId = s.segmentID
                 line.startOffsetSec = s.startOffsetSec
                 line.endOffsetSec = s.endOffsetSec
+                if let rSrc = s.refinedSource {
+                    line.refinedSource = rSrc
+                } else if sourceChanged {
+                    line.refinedSource = nil
+                }
+                if let rTgt = s.refinedTarget {
+                    line.refinedTarget = rTgt
+                } else if sourceChanged {
+                    line.refinedTarget = nil
+                }
             } else {
                 let line = TranscriptLine(speaker: who, sourceText: s.sourceText,
                                           targetText: s.targetText, spokenAt: s.startedAt,
                                           orderIndex: i, sectionId: s.id,
                                           segmentId: s.segmentID,
                                           startOffsetSec: s.startOffsetSec,
-                                          endOffsetSec: s.endOffsetSec)
+                                          endOffsetSec: s.endOffsetSec,
+                                          refinedSource: s.refinedSource,
+                                          refinedTarget: s.refinedTarget)
                 line.record = record
                 context.insert(line)
             }
@@ -359,6 +372,89 @@ final class MeetingHistoryStore {
                 Logger(subsystem: "com.plus.samewave", category: "MeetingDocuments")
                     .error("Saved document removal committed, but file cleanup failed: \(error.localizedDescription, privacy: .public)")
             }
+        }
+    }
+
+    /// Atomically sync live transcript sections and persist additive live rolling refinement fields,
+    /// `glossaryJSON`, and `refinedAt` in one single SwiftData transaction (rolling back on error).
+    func syncAndSaveLiveRollingRefinement(
+        sections: [Section],
+        endedAt: Date,
+        bySectionID: [Int: (source: String, target: String?)],
+        glossaryJSON: String?,
+        to record: MeetingRecord,
+        persist: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws {
+        guard !bySectionID.isEmpty else { return }
+        let existingLineIDs = Set(record.lines.map(\.sectionId))
+        let originalLines = record.lines.map { line in
+            (
+                line: line,
+                speaker: line.speaker,
+                sourceText: line.sourceText,
+                targetText: line.targetText,
+                spokenAt: line.spokenAt,
+                orderIndex: line.orderIndex,
+                segmentId: line.segmentId,
+                startOffsetSec: line.startOffsetSec,
+                endOffsetSec: line.endOffsetSec,
+                refinedSource: line.refinedSource,
+                refinedTarget: line.refinedTarget
+            )
+        }
+        let originalGlossary = record.glossaryJSON
+        let originalRefinedAt = record.refinedAt
+        let originalEndedAt = record.endedAt
+        let originalLineCount = record.lineCount
+
+        update(record: record, sections: sections, endedAt: endedAt, status: nil)
+        var matchedAny = false
+        for line in record.lines {
+            guard let refined = bySectionID[line.sectionId] else { continue }
+            matchedAny = true
+            let source = refined.source.trimmed
+            line.refinedSource = source
+            if !record.translateToChinese {
+                line.refinedTarget = source
+            } else if let target = refined.target?.trimmed {
+                line.refinedTarget = target
+            }
+        }
+        if matchedAny {
+            if let glossaryJSON {
+                record.glossaryJSON = glossaryJSON
+            }
+            record.refinedAt = .now
+        }
+        do {
+            try persist(context)
+        } catch {
+            // SwiftData's in-memory `context.rollback()` does not reliably revert in-place property
+            // mutations on already-materialized `@Model` references, so detach inserted lines and
+            // restore existing fields explicitly before rolling back the context.
+            let inserted = record.lines.filter { !existingLineIDs.contains($0.sectionId) }
+            for line in inserted {
+                line.record = nil
+                context.delete(line)
+            }
+            for orig in originalLines {
+                orig.line.speaker = orig.speaker
+                orig.line.sourceText = orig.sourceText
+                orig.line.targetText = orig.targetText
+                orig.line.spokenAt = orig.spokenAt
+                orig.line.orderIndex = orig.orderIndex
+                orig.line.segmentId = orig.segmentId
+                orig.line.startOffsetSec = orig.startOffsetSec
+                orig.line.endOffsetSec = orig.endOffsetSec
+                orig.line.refinedSource = orig.refinedSource
+                orig.line.refinedTarget = orig.refinedTarget
+            }
+            record.glossaryJSON = originalGlossary
+            record.refinedAt = originalRefinedAt
+            record.endedAt = originalEndedAt
+            record.lineCount = originalLineCount
+            context.rollback()
+            throw error
         }
     }
 

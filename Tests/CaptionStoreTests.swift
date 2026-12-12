@@ -43,9 +43,11 @@ final class CaptionStoreTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_000)
         store.restore(sections: [
             (id: 4, speaker: .remote(label: "S2"), source: "earlier context", target: "上文",
-             startedAt: now, segmentID: 0, startOffsetSec: 1.0, endOffsetSec: 2.5),
+             startedAt: now, segmentID: 0, startOffsetSec: 1.0, endOffsetSec: 2.5,
+             refinedSource: nil, refinedTarget: nil),
             (id: 5, speaker: .mine, source: "Missing translation", target: "",
-             startedAt: now.addingTimeInterval(3), segmentID: 1, startOffsetSec: 4.0, endOffsetSec: 5.0),
+             startedAt: now.addingTimeInterval(3), segmentID: 1, startOffsetSec: 4.0, endOffsetSec: 5.0,
+             refinedSource: nil, refinedTarget: nil),
         ])
         XCTAssertEqual(store.sections.map(\.id), [4, 5])
         XCTAssertEqual(store.sections.map(\.speaker), [.remote(label: "S2"), .mine])
@@ -89,9 +91,11 @@ final class CaptionStoreTests: XCTestCase {
         store.restore(
             sections: [
                 (id: 0, speaker: .remote(label: "S1"), source: "English only caption.", target: "",
-                 startedAt: now, segmentID: 0, startOffsetSec: 0.0, endOffsetSec: 2.0),
+                 startedAt: now, segmentID: 0, startOffsetSec: 0.0, endOffsetSec: 2.0,
+                 refinedSource: nil, refinedTarget: nil),
                 (id: 1, speaker: .mine, source: "My response.", target: "",
-                 startedAt: now.addingTimeInterval(2.5), segmentID: 1, startOffsetSec: 2.5, endOffsetSec: 4.0),
+                 startedAt: now.addingTimeInterval(2.5), segmentID: 1, startOffsetSec: 2.5, endOffsetSec: 4.0,
+                 refinedSource: nil, refinedTarget: nil),
             ],
             translateToChinese: false
         )

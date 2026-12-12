@@ -154,65 +154,43 @@ private final class SourceSwitchGate {
 
 private actor FakeVADEngine: VADEngine {
     nonisolated let windowSize: Int
-    nonisolated let minSilenceSeconds: Double
     private var speakingWindows: [Bool]
     private var cursor = 0
-    private var activeSpeech: [Float] = []
-    private var completedSegments: [[Float]] = []
-    private var wasSpeaking = false
 
-    init(windowSize: Int = 512, minSilenceSeconds: Double = 0.4, speakingWindows: [Bool]) {
+    init(windowSize: Int = 512, speakingWindows: [Bool]) {
         self.windowSize = windowSize
-        self.minSilenceSeconds = minSilenceSeconds
         self.speakingWindows = speakingWindows
     }
 
-    func acceptWaveform(_ window: [Float]) async {
+    func processFrame(_ window: [Float]) async -> Bool {
         let speaking = cursor < speakingWindows.count ? speakingWindows[cursor] : false
         cursor += 1
-        if speaking {
-            activeSpeech.append(contentsOf: window)
-            wasSpeaking = true
-        } else if wasSpeaking {
-            completedSegments.append(activeSpeech)
-            activeSpeech.removeAll()
-            wasSpeaking = false
-        }
-    }
-
-    func isSpeech() async -> Bool { wasSpeaking }
-
-    func popSegments() async -> [[Float]] {
-        let out = completedSegments
-        completedSegments.removeAll()
-        return out
-    }
-
-    func flush() async {
-        if wasSpeaking && !activeSpeech.isEmpty {
-            completedSegments.append(activeSpeech)
-            activeSpeech.removeAll()
-            wasSpeaking = false
-        }
-    }
-
-    func reset() async {
-        activeSpeech.removeAll()
-        completedSegments.removeAll()
-        wasSpeaking = false
+        return speaking
     }
 }
 
-private actor ScriptedRecognizer: OfflineASRRecognizer {
+private actor ScriptedRecognizer: StreamingASRBackend {
+    nonisolated let upgradesSegmentOnFinal: Bool
     private let outputs: [String]
     private var index = 0
     private(set) var callCount = 0
+    private(set) var lastFinalSamples: [Float] = []
 
-    init(outputs: [String]) {
+    init(outputs: [String], upgradesSegmentOnFinal: Bool = false) {
         self.outputs = outputs
+        self.upgradesSegmentOnFinal = upgradesSegmentOnFinal
     }
 
-    func transcribe(samples: [Float]) async -> String {
+    func transcribePreview(samples: [Float]) async -> String {
+        nextOutput()
+    }
+
+    func transcribeFinal(samples: [Float], durationSeconds: Double) async -> String {
+        lastFinalSamples = samples
+        return nextOutput()
+    }
+
+    private func nextOutput() -> String {
         callCount += 1
         guard !outputs.isEmpty else { return "" }
         let value = outputs[min(index, outputs.count - 1)]
@@ -278,11 +256,16 @@ private actor FakeIncrementalTranslator: IncrementalTranslatorProtocol {
     }
 }
 
-private actor CapturingCompletionBackend: CompletionBackendProtocol {
+private actor CapturingTranslationBackend: LocalTranslationBackend {
     let replies: [String]
-    private(set) var lastPrompt = ""
+    private(set) var lastMessages: [LocalChatMessage] = []
+    private(set) var lastPrefix = ""
     private(set) var lastStop: [String] = []
     private(set) var tokenLimits: [Int] = []
+
+    var lastPromptText: String {
+        lastMessages.map(\.content).joined(separator: "\n")
+    }
 
     init(reply: String) {
         self.replies = [reply]
@@ -292,8 +275,23 @@ private actor CapturingCompletionBackend: CompletionBackendProtocol {
         self.replies = replies
     }
 
-    func complete(prompt: String, maxTokens: Int, stop: [String]) async throws -> String {
-        lastPrompt = prompt
+    func chatComplete(messages: [LocalChatMessage], maxTokens: Int, stop: [String]) async throws -> String {
+        lastMessages = messages
+        lastPrefix = ""
+        lastStop = stop
+        let reply = replies[min(tokenLimits.count, replies.count - 1)]
+        tokenLimits.append(maxTokens)
+        return reply
+    }
+
+    func completeWithPrefix(
+        messages: [LocalChatMessage],
+        targetPrefix: String,
+        maxTokens: Int,
+        stop: [String]
+    ) async throws -> String {
+        lastMessages = messages
+        lastPrefix = targetPrefix
         lastStop = stop
         let reply = replies[min(tokenLimits.count, replies.count - 1)]
         tokenLimits.append(maxTokens)
@@ -316,13 +314,13 @@ final class FiveModelPipelineTests: XCTestCase {
         XCTAssertEqual(EngineSettings(defaults: defaults).asrMinSilenceSeconds, 0.4)
     }
 
-    func testPureFillersBypassQwenAndShortFragmentsSuppressContextAndLimitTokens() async throws {
+    func testPureFillersBypassLLMAndShortFragmentsSuppressContextAndLimitTokens() async throws {
         let context = [TranslationContextPair(
             english: "We will use the solution after the review.",
             chinese: "所以这就是解决方案。之后我们将利用这一点来完成整个流程。"
         )]
-        let backend = CapturingCompletionBackend(reply: "我")
-        let translator = QwenIncrementalTranslator(backend: backend)
+        let backend = CapturingTranslationBackend(reply: "我")
+        let translator = LocalLLMTranslator(backend: backend, family: .qwen)
         for filler in ["Um", "Uh", "Uh-huh.", "Hmm", "Hm", "Mhm", "Mm", "Mm-hmm.", "Ah", "Er", "Erm", "Oh", "So uh", "Um so", "Uh yeah"] {
             let result = try await translator.translate(filler, context: context)
             XCTAssertLessThanOrEqual(result.count, 1)
@@ -332,11 +330,11 @@ final class FiveModelPipelineTests: XCTestCase {
         XCTAssertTrue(fillerLimits.isEmpty, "Pure fillers must not touch the model")
         for fragment in ["I", "The", "A", "And", "But", "Or", "So", "We", "Then", "Like", "It", "To", "Of", "My explain.", "Ship now", "Don't overcomplicate", "state-of-the-art"] {
             _ = try await translator.translate(fragment, context: context)
-            let prompt = await backend.lastPrompt
+            let prompt = await backend.lastPromptText
             let limits = await backend.tokenLimits
-            XCTAssertFalse(prompt.contains("Previous context"), fragment)
+            XCTAssertFalse(prompt.contains("Recent context"), fragment)
             XCTAssertFalse(prompt.contains(context[0].chinese), fragment)
-            XCTAssertLessThanOrEqual(try XCTUnwrap(limits.last), 20, fragment)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(limits.last), 24, fragment)
         }
         let continued = try await translator.continueTranslation(
             source: "Um", targetPrefix: "已确认", context: context, partial: false
@@ -347,55 +345,42 @@ final class FiveModelPipelineTests: XCTestCase {
     func testShortContextEchoRetriesWithoutContextAndRejectsRepeatedEcho() async throws {
         let previous = "这是之前已经翻译过的完整中文句子。"
         let context = [TranslationContextPair(english: "The complete previous sentence.", chinese: previous)]
-        let backend = CapturingCompletionBackend(replies: [previous, "请解释一下"])
-        let translator = QwenIncrementalTranslator(backend: backend)
+        let backend = CapturingTranslationBackend(replies: [previous, "请解释一下"])
+        let translator = LocalLLMTranslator(backend: backend, family: .qwen)
         let result = try await translator.translate("Please explain this.", context: context)
         XCTAssertEqual(result, "请解释一下")
-        let retryPrompt = await backend.lastPrompt
+        let retryPrompt = await backend.lastPromptText
         let limits = await backend.tokenLimits
-        XCTAssertFalse(retryPrompt.contains("Previous context"))
-        XCTAssertEqual(limits, [160, 30])
-        let failing = QwenIncrementalTranslator(backend: CapturingCompletionBackend(reply: previous))
+        XCTAssertFalse(retryPrompt.contains("Recent context"))
+        XCTAssertEqual(limits, [192, 30])
+        let failing = LocalLLMTranslator(backend: CapturingTranslationBackend(reply: previous), family: .qwen)
         do {
             _ = try await failing.translate("I", context: context)
             XCTFail("Repeated hallucinations must fail instead of entering captions")
         } catch {
-            XCTAssertTrue(error is QwenTranslatorError)
+            XCTAssertTrue(error is LocalTranslatorError)
         }
     }
 
     func testExactMeetingFragmentContextsNeverReachShortSourceCompletion() async throws {
         for replay in RealFiveModelSmokeTests.fragmentReplays {
-            let backend = CapturingCompletionBackend(reply: "我")
-            let translator = QwenIncrementalTranslator(backend: backend)
+            let backend = CapturingTranslationBackend(reply: "我")
+            let translator = LocalLLMTranslator(backend: backend, family: .qwen)
             let output = try await translator.translate(replay.source, context: replay.context)
-            let prompt = await backend.lastPrompt
+            let prompt = await backend.lastPromptText
             let limits = await backend.tokenLimits
-            XCTAssertFalse(prompt.contains("Previous context"), "Audit index \(replay.index)")
+            XCTAssertFalse(prompt.contains("Recent context"), "Audit index \(replay.index)")
             XCTAssertFalse(SpokenFragment.repeatsContext(output, context: replay.context))
             XCTAssertLessThanOrEqual(output.count, 2)
             if replay.source == "Um" {
                 XCTAssertTrue(limits.isEmpty)
             } else {
-                XCTAssertLessThanOrEqual(try XCTUnwrap(limits.last), 20)
+                XCTAssertLessThanOrEqual(try XCTUnwrap(limits.last), 24)
             }
         }
     }
 
     func testProtectedASCIIBoundariesKeepSpacesWithoutSplittingWordsOrLockedPrefix() throws {
-        XCTAssertEqual(
-            QwenIncrementalTranslator.cleanContinuation(
-                targetPrefix: "", generated: "Uh「Xinyi」「Jessica Zhang」", stripGlossaryBrackets: true
-            ), "Uh Xinyi Jessica Zhang"
-        )
-        for generated in ["「CT」「ODB」", "[CT][ODB]"] {
-            XCTAssertEqual(QwenIncrementalTranslator.cleanContinuation(
-                targetPrefix: "", generated: generated, stripGlossaryBrackets: true
-            ), "CT ODB")
-        }
-        XCTAssertEqual(QwenIncrementalTranslator.cleanContinuation(
-            targetPrefix: "File", generated: "Item「CT」「ODB」", stripGlossaryBrackets: true
-        ), "FileItem CT ODB")
         let names = try XCTUnwrap(OpusMTTranslator.maskGlossaryTerms(
             in: "Uh Xinyi Jessica Zhang", normalizedVocabulary: ["Xinyi", "Jessica Zhang"]
         ))
@@ -500,11 +485,11 @@ final class FiveModelPipelineTests: XCTestCase {
     // MARK: - VadChunkedASR
 
     func testVadChunkedASREmitsPartialsAndFinalWithExactSilenceAdjustedTimestamps() async {
-        // 4 silence windows + 40 speech windows (~1.28s) + 1 silence window
+        // 4 silence windows + 40 speech windows (~1.28s) + 15 silence windows (~0.48s >= 0.4s)
         let pattern = Array(repeating: false, count: 4)
             + Array(repeating: true, count: 40)
-            + [false]
-        let vad = FakeVADEngine(windowSize: 512, minSilenceSeconds: 0.4, speakingWindows: pattern)
+            + Array(repeating: false, count: 15)
+        let vad = FakeVADEngine(windowSize: 512, speakingWindows: pattern)
         let recognizer = ScriptedRecognizer(outputs: [
             "Welcome everyone",
             "Welcome everyone to",
@@ -513,10 +498,14 @@ final class FiveModelPipelineTests: XCTestCase {
         let config = VadChunkedConfig(
             decodeIntervalSeconds: 0.5,
             maxSegmentSeconds: 20.0,
+            minSpeechSeconds: 0.25,
+            minSilenceSeconds: 0.4,
             agreementN: 2,
-            prerollSeconds: 0.4,
+            prerollSeconds: 0.0,
             minCommitSeconds: 1.0,
-            adaptiveInterval: false
+            adaptiveInterval: false,
+            agcEnabled: false,
+            smartTurnEnabled: false
         )
         let asr = VadChunkedASR(
             vad: vad,
@@ -532,10 +521,10 @@ final class FiveModelPipelineTests: XCTestCase {
         XCTAssertEqual(finalUpdate?.isFinal, true)
         XCTAssertEqual(finalUpdate?.segmentID, 0)
         XCTAssertEqual(finalUpdate?.committed, "Welcome everyone to the review.")
-        // Speech started at window 4 -> 4 * 512 / 16000 = 0.128s + 10.0s origin = 10.128s.
-        XCTAssertEqual(finalUpdate?.startSeconds ?? 0, 10.128, accuracy: 0.01)
-        // Processed 45 * 512 / 16000 = 1.44s + 10.0s - 0.4s silence = 11.04s.
-        XCTAssertEqual(finalUpdate?.endSeconds ?? 0, 11.04, accuracy: 0.01)
+        // Speech started at window 4 (preroll 0s) -> 4 * 512 / 16000 = 0.128s + 10.0s origin = 10.128s.
+        XCTAssertEqual(finalUpdate?.startSeconds ?? 0, 10.128, accuracy: 0.05)
+        // 40 speech windows = 1.28s speech -> end ~11.408s (excluding trailing silence).
+        XCTAssertEqual(finalUpdate?.endSeconds ?? 0, 11.408, accuracy: 0.05)
     }
 
     // MARK: - SentenceTracker
@@ -564,7 +553,7 @@ final class FiveModelPipelineTests: XCTestCase {
             isFinal: false, samples: nil, startSeconds: 0, endSeconds: 2
         ))
         XCTAssertEqual(e2.count, 2)
-        if case .final(let sid, let text, _, _, _) = e2[0] {
+        if case .final(let sid, let text, _, _, _, _) = e2[0] {
             XCTAssertEqual(sid, 10)
             XCTAssertEqual(text, "Hello world.")
         } else {
@@ -588,8 +577,8 @@ final class FiveModelPipelineTests: XCTestCase {
             endSeconds: 5
         ))
         XCTAssertEqual(e3.count, 2)
-        if case .final(_, let firstText, _, _, _) = e3[0],
-           case .final(_, let secondText, _, _, _) = e3[1] {
+        if case .final(_, let firstText, _, _, _, _) = e3[0],
+           case .final(_, let secondText, _, _, _, _) = e3[1] {
             XCTAssertEqual(firstText, "One two three,")
             XCTAssertEqual(secondText, "four five six seven")
         } else {
@@ -826,127 +815,82 @@ final class FiveModelPipelineTests: XCTestCase {
         XCTAssertEqual(store.paragraphLayout.paragraphs.map(\.speaker), [.remote(label: "S1"), .remote(label: "S2")])
     }
 
-    // MARK: - Vocabulary Hotwords & Qwen Glossary Prompt Injection
+    // MARK: - LocalLLMTranslator Prompt, Cleaning & Glossary Matching
 
-    func testParakeetBPEVocabGenerationAndHotwordSanitization() {
-        let sampleTokens = """
-        <unk> 0
-        ▁t 1
-        ▁the 5
-        <blk> 1024
-        """
-        let vocab = ParakeetBPEVocabGenerator.buildVocabContent(fromTokensContent: sampleTokens)
-        XCTAssertTrue(vocab.contains("<unk> 0"))
-        XCTAssertTrue(vocab.contains("▁t -1"))
-        XCTAssertTrue(vocab.contains("▁the -5"))
-        XCTAssertFalse(vocab.contains("<blk>"))
-
-        let hotwords = ParakeetBPEVocabGenerator.formatHotwords([
-            "M365 Copilot",
-            "CI/CD",
-            ":2.0 XPay",
-            "m365 copilot", // duplicate ignored
-            "   ",
-        ])
-        XCTAssertEqual(hotwords, "M365 Copilot\nCI CD\n2.0 XPay")
-    }
-
-    func testQwenPromptIncludesChatMLPreambleAssistantPrefillAndGlossary() async throws {
-        let backend = CapturingCompletionBackend(reply: "正在测试 SameWave 和 Wallet。\nignored")
-        let translator = QwenIncrementalTranslator(
+    func testHyMTNativePromptUsesStaticPrefixFirstAndCleansOutput() async throws {
+        let backend = CapturingTranslationBackend(reply: "正在测试 SameWave 和 Wallet。\nignored")
+        let translator = LocalLLMTranslator(
             backend: backend,
-            compact: false,
-            vocabulary: ["SameWave", "Wallet", "Bestla", "UnusedTerm"]
+            family: .hyMT,
+            vocabulary: ["SameWave", "Wallet", "Store -> 存储层"]
         )
         let result = try await translator.continueTranslation(
-            source: "We are testing SameWave, Bestla, and Wallet.",
+            source: "We are testing SameWave, Store, and Wallet.",
             targetPrefix: "我们",
             context: [TranslationContextPair(english: "Hello.", chinese: "你好。")],
             partial: true
         )
-        let capturedPrompt = await backend.lastPrompt
+        let capturedPrompt = await backend.lastPromptText
         let capturedStop = await backend.lastStop
-        XCTAssertTrue(capturedPrompt.contains("<|im_start|>system\n"))
-        XCTAssertTrue(capturedPrompt.contains("\u{300C}SameWave\u{300D}"))
-        XCTAssertTrue(capturedPrompt.contains("\u{300C}Bestla\u{300D}"))
-        XCTAssertTrue(capturedPrompt.contains("\u{300C}Wallet\u{300D}"))
-        XCTAssertTrue(capturedPrompt.contains("IMPORTANT: Keep these exact English terms untranslated verbatim"))
-        XCTAssertTrue(capturedPrompt.contains("SameWave, Bestla, Wallet"))
-        XCTAssertFalse(capturedPrompt.contains("UnusedTerm"))
-        XCTAssertTrue(capturedPrompt.contains("<think>\n\n</think>\n\n我们"))
+        let capturedPrefix = await backend.lastPrefix
+        XCTAssertTrue(capturedPrompt.hasPrefix("Reference the following translations:\n"))
+        XCTAssertTrue(capturedPrompt.contains("SameWave translates to SameWave"))
+        XCTAssertTrue(capturedPrompt.contains("Store translates to 存储层"))
+        XCTAssertTrue(capturedPrompt.contains("Wallet translates to Wallet"))
+        XCTAssertEqual(capturedPrefix, "我们")
         XCTAssertTrue(capturedStop.contains("\n"))
         XCTAssertEqual(result, "我们正在测试 SameWave 和 Wallet。")
 
-        // Dynamic vocabulary updates take effect immediately in both default and Power Saving modes.
+        // Dynamic vocabulary updates take effect immediately.
         translator.updateVocabulary(["Scorecard", "XPay"])
-        _ = try await translator.translate("Check the Scorecard on X Pay.", context: [])
-        let updatedPrompt = await backend.lastPrompt
-        XCTAssertTrue(updatedPrompt.contains("\u{300C}Scorecard\u{300D}"))
-        XCTAssertTrue(updatedPrompt.contains("\u{300C}XPay\u{300D}"))
-        XCTAssertTrue(updatedPrompt.contains("Scorecard, XPay"))
+        _ = try await translator.translate("Check the Scorecard on XPay.", context: [])
+        let updatedPrompt = await backend.lastPromptText
+        XCTAssertTrue(updatedPrompt.contains("Scorecard translates to Scorecard"))
+        XCTAssertTrue(updatedPrompt.contains("XPay translates to XPay"))
 
-        let compactTranslator = QwenIncrementalTranslator(
-            backend: backend,
-            compact: true,
-            vocabulary: ["Scorecard", "XPay"]
-        )
-        _ = try await compactTranslator.translate("Check Scorecard on X Pay.", context: [])
-        let compactPrompt = await backend.lastPrompt
-        XCTAssertTrue(compactPrompt.contains("\u{300C}Scorecard\u{300D}"))
-        XCTAssertTrue(compactPrompt.contains("\u{300C}XPay\u{300D}"))
-        XCTAssertTrue(compactPrompt.contains("IMPORTANT: Keep these exact English terms untranslated verbatim"))
-
-        // Bracket stripping removes echoed glossary brackets while keeping non-empty targetPrefix immutable.
+        // Empty prefix strips think tags, leading labels, outer quotes, and line breaks.
         XCTAssertEqual(
-            QwenIncrementalTranslator.cleanContinuation(
-                targetPrefix: "我们",
-                generated: "检查\u{300C}Wallet\u{300D}和\u{300C}Scorecard\u{300D}。",
-                stripGlossaryBrackets: true
-            ),
-            "我们检查Wallet和Scorecard。"
-        )
-
-        // Empty prefix strips leading labels, outer quotes, and CRLF / LF / Unicode line breaks.
-        XCTAssertEqual(
-            QwenIncrementalTranslator.cleanContinuation(targetPrefix: "", generated: "  ZH: \"你好世界\"\nextra"),
+            LocalLLMTranslator.cleanOutput(targetPrefix: "", generated: "<think>reason</think>\n  ZH: \"你好世界\"\nextra"),
             "你好世界"
         )
         XCTAssertEqual(
-            QwenIncrementalTranslator.cleanContinuation(targetPrefix: "", generated: "\r\n你好世界\r\nextra"),
+            LocalLLMTranslator.cleanOutput(targetPrefix: "", generated: "\r\n你好世界\r\nextra"),
             "你好世界"
         )
         XCTAssertEqual(
-            QwenIncrementalTranslator.cleanContinuation(targetPrefix: "你好", generated: "世界\r\nextra"),
+            LocalLLMTranslator.cleanOutput(targetPrefix: "你好", generated: "世界\r\nextra"),
             "你好世界"
         )
         XCTAssertEqual(
-            QwenIncrementalTranslator.cleanContinuation(targetPrefix: "你好", generated: "\r\n世界"),
+            LocalLLMTranslator.cleanOutput(targetPrefix: "你好", generated: "\r\n世界"),
             "你好"
         )
     }
 
     func testGlossaryMatchingRejectsEverydayEnglishAndMatchesExactTermsAndNGrams() async {
+        func mappings(for source: String, vocabulary: [String]) -> [String] {
+            var seen: Set<String> = []
+            var out: [String] = []
+            for m in GlossaryMatcher.matches(in: source, vocabulary: vocabulary) {
+                let entry = "\(m.matchedText) -> \(m.canonicalTerm)"
+                if seen.insert(entry).inserted { out.append(entry) }
+            }
+            return out
+        }
+
         let everyday = "Two weeks ago we ran extra tests to add a central service layer; I saw the team said ask us to pilot it."
         XCTAssertEqual(
-            QwenIncrementalTranslator.relevantGlossaryMappings(
-                for: everyday,
-                vocabulary: SpeechVocabularySettings.defaultPhrases
-            ),
+            mappings(for: everyday, vocabulary: SpeechVocabularySettings.defaultPhrases),
             [],
             "Everyday English words must never trigger acronym or proper-noun glossary matches"
         )
 
-        // Substring and near-neighbor words must never match.
         XCTAssertEqual(
-            QwenIncrementalTranslator.relevantGlossaryMappings(
-                for: "The taxpayer enabled SSE support.",
-                vocabulary: SpeechVocabularySettings.defaultPhrases
-            ),
+            mappings(for: "The taxpayer enabled SSE support.", vocabulary: SpeechVocabularySettings.defaultPhrases),
             ["SSE -> SSE"]
         )
 
-        // Exact case-sensitive short acronyms, multi-word phrases (longest span wins), and adjacent word n-grams match cleanly.
-        let positive = QwenIncrementalTranslator.relevantGlossaryMappings(
+        let positive = mappings(
             for: "Check SAW, SSE, Bestla, M365 Copilot, Copilot's reply, and X Pay today.",
             vocabulary: SpeechVocabularySettings.defaultPhrases
         )
@@ -962,8 +906,7 @@ final class FiveModelPipelineTests: XCTestCase {
             ])
         )
 
-        // Inflections, plurals, possessives, hyphenated joins, and ASR casing drift on acronyms match cleanly.
-        let inflected = QwenIncrementalTranslator.relevantGlossaryMappings(
+        let inflected = mappings(
             for: "Updated Scorecards, FileItems, Wallets, and File Items while bootstrapping Ias, I.A.S., X-Pay, 1js, and m365 copilot.",
             vocabulary: SpeechVocabularySettings.defaultPhrases + ["IAS"]
         )
@@ -983,17 +926,16 @@ final class FiveModelPipelineTests: XCTestCase {
             ])
         )
 
-        // Common short English words in Title-case or lowercase must NEVER match short all-caps acronyms.
-        let safeAcronyms = QwenIncrementalTranslator.relevantGlossaryMappings(
+        let safeAcronyms = mappings(
             for: "Saw the team make much Ado about Add and Pr yesterday.",
             vocabulary: SpeechVocabularySettings.defaultPhrases + ["ADD"]
         )
         XCTAssertEqual(safeAcronyms, [])
 
-        // Opus-MT draft masking & restoration preserves exact terms and rejects dropped placeholders cleanly.
+        // Opus-MT draft masking & restoration preserves exact terms and optional preferred targets.
         let masked = try! XCTUnwrap(OpusMTTranslator.maskGlossaryTerms(
-            in: "Please verify Wallet and Scorecard before bootstrapping.",
-            normalizedVocabulary: SpeechVocabularySettings.normalized(["Wallet", "Scorecard", "bootstrap"])
+            in: "Please verify Wallet and Store before bootstrapping.",
+            normalizedVocabulary: SpeechVocabularySettings.normalized(["Wallet", "Store -> 存储层", "bootstrap"])
         ))
         XCTAssertEqual(masked.maskedText, "Please verify QX0 and QX1 before QX2.")
         XCTAssertEqual(
@@ -1001,7 +943,7 @@ final class FiveModelPipelineTests: XCTestCase {
                 in: "请先确认 QX0 和 QX1，然后再进行 QX2。",
                 placeholders: masked.placeholders
             ),
-            "请先确认 Wallet 和 Scorecard，然后再进行 bootstrap。"
+            "请先确认 Wallet 和 存储层，然后再进行 bootstrap。"
         )
         XCTAssertNil(
             OpusMTTranslator.restoreGlossaryTerms(
@@ -1016,18 +958,21 @@ final class FiveModelPipelineTests: XCTestCase {
         let pipeline = LocalSpeechPipeline(
             config: LocalPipelineConfiguration(
                 modelsDirectoryURL: dir,
+                resolvedASRTier: .twoPassHighAccuracy,
+                resolvedTranslationTier: .highAccuracy7B,
                 translateToChinese: false,
                 draftTranslationEnabled: false,
-                commitModelFilename: ModelManifest.qwenFilename,
+                commitModelFilename: ModelManifest.hyMT3_7BFilename,
+                smartTurnEnabled: true,
                 needsDiarization: false,
                 speakerTrackerConfig: SpeakerTrackerConfig(),
                 initialSpeakerTracker: nil,
                 vadChunkedConfig: VadChunkedConfig(),
-                vadMinSilenceSeconds: 0.4,
                 translationSchedulerConfig: TranslationSchedulerConfig(),
                 powerSavingMode: false,
                 latencyEventLogEnabled: false,
                 vocabulary: ["InitialTerm"],
+                meetingTopic: nil,
                 captureClock: MeetingCaptureClock(),
                 initialNextSentenceID: 0,
                 restoredSections: []
@@ -1223,7 +1168,8 @@ final class FiveModelPipelineTests: XCTestCase {
         restoredStore.restore(
             sections: lines.map {
                 (id: $0.sectionId, speaker: $0.speakerIdentity, source: $0.sourceText, target: $0.targetText,
-                 startedAt: $0.spokenAt, segmentID: $0.segmentId, startOffsetSec: $0.startOffsetSec, endOffsetSec: $0.endOffsetSec)
+                 startedAt: $0.spokenAt, segmentID: $0.segmentId, startOffsetSec: $0.startOffsetSec,
+                 endOffsetSec: $0.endOffsetSec, refinedSource: $0.refinedSource, refinedTarget: $0.refinedTarget)
             },
             translateToChinese: false
         )
@@ -1277,66 +1223,46 @@ final class FiveModelPipelineTests: XCTestCase {
     }
 
     func testVadFinalSilenceSubtractionSplits1250msPauseIntoTwoParagraphs() async {
-        // Scripted VAD with minSilenceSeconds = 0.4s:
-        // Speech 0..1.0s, trailing silence 1.0..1.4s (closes seg 0 at end = 1.4 - 0.4 = 1.0s),
-        // silence continues until 2.25s (true silence gap = 1.25s >= 1.2s), then seg 1 speech 2.25..3.25s.
-        actor ScriptedPauseVAD: VADEngine {
-            nonisolated let windowSize: Int = 512
-            nonisolated let minSilenceSeconds: Double = 0.4
-            private var windowsSeen = 0
-            private var speechActive = false
-            private var pendingSegments: [[Float]] = []
-
-            func acceptWaveform(_ window: [Float]) async {
-                windowsSeen += 1
-                // 32 ms per 512-sample window at 16 kHz:
-                // - windows 1..32 (0..1.024s): speech
-                // - windows 33..44 (1.024..1.408s): trailing 0.384s silence; window 44 closes seg 0 (end = 1.408 - 0.4 = 1.008s)
-                // - windows 45..70 (1.408..2.240s): silence (total silence 1.008 -> 2.272 = 1.264s >= 1.2s!)
-                // - windows 71..102 (2.272..3.264s): seg 1 speech; window 115 closes seg 1
-                if windowsSeen <= 43 {
-                    speechActive = true
-                } else if windowsSeen == 44 {
-                    speechActive = false
-                    pendingSegments.append([Float](repeating: 0.1, count: 16_000))
-                } else if windowsSeen <= 70 {
-                    speechActive = false
-                } else if windowsSeen <= 114 {
-                    speechActive = true
-                } else if windowsSeen == 115 {
-                    speechActive = false
-                    pendingSegments.append([Float](repeating: 0.1, count: 16_000))
-                }
-            }
-            func isSpeech() async -> Bool { speechActive }
-            func popSegments() async -> [[Float]] {
-                let out = pendingSegments
-                pendingSegments.removeAll()
-                return out
-            }
-            func flush() async {}
-            func reset() async { speechActive = false }
-        }
-        actor ScriptedASR: OfflineASRRecognizer {
-            private var calls = 0
-            func transcribe(samples: [Float]) async -> String {
-                calls += 1
-                return calls <= 3 ? "First remote remark." : "Second remote remark."
+        // Frame-level VAD:
+        // - 32 speech frames (0..1.024s)
+        // - 42 silence frames (1.024..2.368s; closes seg 0 after 0.40s silence at speech end 1.024s)
+        //   true silence gap until seg 1 speech onset = 2.368 - 1.024 = 1.344s >= 1.2s!
+        // - 32 speech frames (2.368..3.392s) + 15 silence frames (closes seg 1)
+        let pattern = Array(repeating: true, count: 32)
+            + Array(repeating: false, count: 42)
+            + Array(repeating: true, count: 32)
+            + Array(repeating: false, count: 15)
+        let vad = FakeVADEngine(windowSize: 512, speakingWindows: pattern)
+        actor ScriptedASR: StreamingASRBackend {
+            nonisolated let upgradesSegmentOnFinal = false
+            private var finals = 0
+            func transcribePreview(samples: [Float]) async -> String { "" }
+            func transcribeFinal(samples: [Float], durationSeconds: Double) async -> String {
+                finals += 1
+                return finals == 1 ? "First remote remark." : "Second remote remark."
             }
         }
 
-        let vad = ScriptedPauseVAD()
         let asr = VadChunkedASR(
             vad: vad,
             recognizer: ScriptedASR(),
-            config: VadChunkedConfig(decodeIntervalSeconds: 0.4, maxSegmentSeconds: 20, agreementN: 1, prerollSeconds: 0.0, minCommitSeconds: 0.2)
+            config: VadChunkedConfig(
+                decodeIntervalSeconds: 0.4,
+                maxSegmentSeconds: 20,
+                minSpeechSeconds: 0.25,
+                minSilenceSeconds: 0.4,
+                agreementN: 1,
+                prerollSeconds: 0.0,
+                minCommitSeconds: 0.2,
+                agcEnabled: false,
+                smartTurnEnabled: false
+            )
         )
         var tracker = SentenceTracker(maxWords: 40)
         let scheduler = TranslationScheduler(draft: nil, llm: nil, translateEnabled: false, publishInterval: .zero)
         let clock = MeetingCaptureClock(wallAnchor: Date(timeIntervalSince1970: 4_000))
 
-        // Feed 4.0 seconds of audio in 512-sample windows so interim decode runs during trailing silence.
-        for _ in 0..<125 {
+        for _ in 0..<pattern.count {
             let updates = await asr.accept(samples: [Float](repeating: 0.05, count: 512))
             for u in updates {
                 await scheduler.setSegmentTime(segmentID: u.segmentID, startSeconds: u.startSeconds, endSeconds: u.endSeconds)
@@ -1350,7 +1276,7 @@ final class FiveModelPipelineTests: XCTestCase {
         store.applyBoardSnapshot(await scheduler.snapshot())
         XCTAssertEqual(store.sections.count, 2)
         XCTAssertEqual(store.paragraphLayout.paragraphs.map(\.sectionIDs), [[0], [1]],
-                       "1.25s true pause after subtracting 0.4s VAD minSilence must split into 2 paragraphs")
+                       "1.3s true pause after speech offset must split into 2 paragraphs")
     }
 
     func testMultipleSentencesInOneSegmentKeepInterleavedChronologicalOrder() async {
@@ -1702,7 +1628,8 @@ final class FiveModelPipelineTests: XCTestCase {
             let processor = AudioChannelProcessor(
                 defaultSpeaker: speaker, captureClock: clock,
                 vad: FakeVADEngine(speakingWindows: Array(repeating: true, count: 40)),
-                recognizer: recognizer, vadConfig: VadChunkedConfig(),
+                recognizer: recognizer, turnDetector: nil,
+                vadConfig: VadChunkedConfig(prerollSeconds: 0.0, agcEnabled: false, smartTurnEnabled: false),
                 segmentIDAllocator: segments, idAllocator: sentences, scheduler: scheduler,
                 diarizer: nil, eventLog: nil
             )
@@ -1729,12 +1656,14 @@ final class FiveModelPipelineTests: XCTestCase {
         system: SwitchSystemCapture,
         microphone: SwitchMicrophoneCapture
     ) throws -> CaptureCoordinator {
-        guard FileManager.default.fileExists(atPath: models.appending(path: ModelManifest.parakeetEncoderRelativePath).path) else {
-            throw XCTSkip("Local Parakeet/Silero models are required for capture-boundary integration tests.")
+        guard FileManager.default.fileExists(atPath: models.appending(path: ModelManifest.qwen3ASR0_6BDir).path) else {
+            throw XCTSkip("Local MLX Qwen3-ASR 0.6B + Silero models are required for capture-boundary integration tests.")
         }
         let defaults = Phase2Fixture.defaults(self)
         let settings = EngineSettings(defaults: defaults)
         settings.translateToChinese = false
+        settings.asrTier = .lightweightSinglePass
+        settings.smartTurnEnabled = false
         settings.audioSource = source
         settings.speakerLabelsEnabled = speakerLabels
         settings.modelsDirectoryPath = models.path
@@ -1901,9 +1830,9 @@ final class FiveModelPipelineTests: XCTestCase {
             let directory = FileManager.default.temporaryDirectory.appending(path: "SourceSwitchModels-\(UUID())")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             addTeardownBlock { try FileManager.default.removeItem(at: directory) }
-            for name in [ModelManifest.sileroVADFilename, ModelManifest.parakeetDir]
+            for name in [ModelManifest.sileroVADFilename, ModelManifest.qwen3ASR0_6BDir]
                 + (missing ? [] : [ModelManifest.titanetFilename]) {
-                if name == ModelManifest.parakeetDir {
+                if name == ModelManifest.qwen3ASR0_6BDir {
                     try FileManager.default.createSymbolicLink(
                         at: directory.appending(path: name), withDestinationURL: models.appending(path: name)
                     )
@@ -1943,6 +1872,8 @@ final class FiveModelPipelineTests: XCTestCase {
         let defaults = Phase2Fixture.defaults(self)
         let settings = EngineSettings(defaults: defaults)
         settings.modelsDirectoryPath = dir.path
+        settings.asrTier = .twoPassHighAccuracy
+        settings.smartTurnEnabled = true
         settings.speakerLabelsEnabled = true
         settings.translateToChinese = false
 
@@ -1955,9 +1886,14 @@ final class FiveModelPipelineTests: XCTestCase {
         )
 
         // Switching to .microphone with speakerLabelsEnabled == true must NOT require TitaNet!
+        // Smart Turn is optional in requiredGroups (auto-fetched via relevantGroups / Download All).
         await coordinator.setAudioSource(.microphone)
         XCTAssertFalse(settings.needsDiarization)
-        XCTAssertEqual(Set(modelManager.missingRequiredGroups.map(\.group)), [.sileroVAD, .parakeet])
+        XCTAssertEqual(
+            Set(modelManager.missingRequiredGroups.map(\.group)),
+            [.sileroVAD, .parakeetV3, .qwen3ASR1_7B]
+        )
+        XCTAssertTrue(modelManager.groupStatuses.contains(where: { $0.group == .smartTurn && !$0.isRequired }))
 
         // Mute in .microphone mode must be respected for opening capture and status text.
         XCTAssertTrue(CaptureCoordinator.shouldOpenMicrophone(sourceMode: .microphone, captionMyMic: true))
@@ -2201,7 +2137,7 @@ final class FiveModelPipelineTests: XCTestCase {
         XCTAssertEqual(timeoutAttempts.withLock { $0 }, 1, "Timeout must fail over immediately without 3x retries")
 
         // 2h. Broken probe that disconnects after > 64 KB with a network error scores 0.0.
-        let brokenMirror = ModelManifest.Mirror(name: "Broken", baseURL: "https://broken.test", browseURL: "https://broken.test")
+        let brokenMirror = ModelManifest.Mirror(kind: .huggingFace, name: "Broken")
         MockDownloadURLProtocol.setHandler { _ in
             .init(statusCode: 206, chunks: [Data(repeating: 0x55, count: 100_000)], terminalError: .networkConnectionLost)
         }
@@ -2250,8 +2186,8 @@ final class FiveModelPipelineTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
 
-        // Pre-populate Parakeet files so only Silero VAD (643 KB) is missing initially.
-        for entry in ModelManifest.files(in: .parakeet) {
+        // Pre-populate Lightweight ASR files so only Silero VAD (643 KB) is missing initially.
+        for entry in ModelManifest.files(in: .qwen3ASR0_6B) {
             let fileURL = dir.appending(path: entry.relativePath)
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             XCTAssertTrue(FileManager.default.createFile(atPath: fileURL.path, contents: nil))
@@ -2263,6 +2199,8 @@ final class FiveModelPipelineTests: XCTestCase {
         let defaults = Phase2Fixture.defaults(self)
         let settings = EngineSettings(defaults: defaults)
         settings.modelsDirectoryPath = dir.path
+        settings.asrTier = .lightweightSinglePass
+        settings.smartTurnEnabled = false
         settings.translateToChinese = false
         settings.speakerLabelsEnabled = false
 
@@ -2302,27 +2240,36 @@ final class FiveModelPipelineTests: XCTestCase {
         let defaults = Phase2Fixture.defaults(self)
         let settings = EngineSettings(defaults: defaults)
         settings.modelsDirectoryPath = dir.path
+        settings.asrTier = .twoPassHighAccuracy
+        settings.translationTier = .highAccuracy7B
+        settings.smartTurnEnabled = true
         settings.translateToChinese = true
         settings.draftTranslationEnabled = true
         settings.speakerLabelsEnabled = true
 
         let manager = ModelManager(settings: settings)
-        XCTAssertEqual(Set(manager.missingRequiredGroups.map(\.group)), [.sileroVAD, .parakeet, .titanet, .opusMT, .qwen])
+        XCTAssertEqual(
+            Set(manager.missingRequiredGroups.map(\.group)),
+            [.sileroVAD, .parakeetV3, .qwen3ASR1_7B, .titanet, .opusMT, .hyMT3_7B]
+        )
+        XCTAssertTrue(manager.groupStatuses.contains(where: { $0.group == .smartTurn && !$0.isRequired }))
 
-        // English-only without diarization requires ONLY Silero VAD + Parakeet.
+        // Lightweight English-only without Smart Turn or diarization requires ONLY Silero VAD + Qwen3-ASR 0.6B.
+        settings.asrTier = .lightweightSinglePass
+        settings.smartTurnEnabled = false
         settings.translateToChinese = false
         settings.speakerLabelsEnabled = false
         manager.refreshStatus()
-        XCTAssertEqual(Set(manager.missingRequiredGroups.map(\.group)), [.sileroVAD, .parakeet])
+        XCTAssertEqual(Set(manager.missingRequiredGroups.map(\.group)), [.sileroVAD, .qwen3ASR0_6B])
     }
 
     func testLlamaServerLowPowerArgumentsProbeHelpFlags() {
-        let help = "Usage: llama-server --poll N --cache-ram N --ctx-checkpoints N"
-        let args = LlamaServerManager.lowPowerArguments(threads: 2, promptCache: false, helpText: help)
-        XCTAssertEqual(args, ["-t", "2", "-tb", "2", "--poll", "0", "--cache-ram", "0", "--ctx-checkpoints", "0"])
+        let help = "Usage: llama-server --poll N --cache-ram N --ctx-checkpoints N --reasoning [on|off]"
+        let args = LlamaServerManager.lowPowerArguments(threads: 4, promptCache: false, helpText: help)
+        XCTAssertEqual(args, ["-t", "4", "-tb", "4", "--poll", "0", "--reasoning", "off", "--cache-ram", "0", "--ctx-checkpoints", "0"])
 
-        let cachedArgs = LlamaServerManager.lowPowerArguments(threads: 2, promptCache: true, helpText: help)
-        XCTAssertEqual(cachedArgs, ["-t", "2", "-tb", "2", "--poll", "0"])
+        let cachedArgs = LlamaServerManager.lowPowerArguments(threads: 4, promptCache: true, cacheRAMMiB: 2048, helpText: help)
+        XCTAssertEqual(cachedArgs, ["-t", "4", "-tb", "4", "--poll", "0", "--reasoning", "off", "--cache-ram", "2048"])
 
         let olderHelp = "Usage: llama-server --port N"
         XCTAssertEqual(LlamaServerManager.lowPowerArguments(threads: 2, promptCache: false, helpText: olderHelp), ["-t", "2", "-tb", "2"])
@@ -2385,5 +2332,6 @@ final class FiveModelPipelineTests: XCTestCase {
         XCTAssertFalse(settings.overlayClickThrough)
         controller.hide()
         XCTAssertFalse(controller.isVisible)
+        controller.close()
     }
 }

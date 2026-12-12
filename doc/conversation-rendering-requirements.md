@@ -18,7 +18,7 @@
 
 - When **Translate to Chinese** is ON, `TranslationScheduler` combines:
   1. **Opus-MT CPU INT8 draft** (latest-wins over full current sentence, skipped once Qwen commits Chinese).
-  2. **Qwen3.5-2B Metal GPU incremental continuation** via bundled `llama-server`, ChatML `<think>\n\n</think>\n\n` preamble, Assistant Prefill locking `zhCommitted`, glossary vocabulary injection, and character-level `LocalAgreement-2`.
+  2. **Hy-MT3 Metal GPU translation** (`Hy-MT3-7B` or `Hy-MT3-1.8B`) via bundled `llama-server` with `--cache-ram 2048` KV prompt caching, incremental Assistant Prefill (`LocalAgreement-2`) during speech, sentence-final `Refine` (default) or `Continue` mode, `term -> target` vocabulary mappings, untranslated-English echo guard, and optional additive **Live Auto-Refine** on completed paragraph windows.
   3. **Final sentence completion** (`continue` or `refine`).
 - **Non-shrinking display rule**: Keep `zhDraft` visible until `zhCommitted` is non-empty; once non-empty, show `zhCommitted` (solid primary) + `zhPending` (faded secondary) and hide `zhDraft`.
 - **Dedicated English / Chinese slots and natural height**:

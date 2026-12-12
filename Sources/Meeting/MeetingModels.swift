@@ -116,9 +116,12 @@ struct Section: Identifiable, Equatable, Sendable {
     var interimSource = ""
     /// Confirmed Chinese text (monotonically grows until final translation).
     var committedTarget = ""
-    /// Unconfirmed Chinese tail (pending Qwen output or Opus-MT draft before first Qwen commit).
+    /// Unconfirmed Chinese tail (pending LLM output or Opus-MT draft before first commit).
     var pendingTarget = ""
     var targetText = ""
+    /// Additive live/post-meeting AI refinement fields (originals remain untouched).
+    var refinedSource: String? = nil
+    var refinedTarget: String? = nil
     var startedAt = Date()
 
     var sourceText: String {
@@ -127,5 +130,9 @@ struct Section: Identifiable, Equatable, Sendable {
 
     var committedSourceText: String {
         TranscriptText.join(committedSource)
+    }
+
+    var hasRefinement: Bool {
+        refinedSource != nil || refinedTarget != nil
     }
 }

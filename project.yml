@@ -7,6 +7,11 @@ options:
   developmentLanguage: en
   knownRegions: [en, zh-Hans]
 
+packages:
+  MLXAudioSwift:
+    url: https://github.com/Neywa-Labs/mlx-audio-swift.git
+    revision: ea001a1087a813abd1d73d7267fb9f807bddb319
+
 targets:
   SameWave:
     type: application
@@ -46,6 +51,12 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     dependencies:
+      - package: MLXAudioSwift
+        product: MLXAudioCore
+      - package: MLXAudioSwift
+        product: MLXAudioSTT
+      - package: MLXAudioSwift
+        product: MLXAudioVAD
       - framework: Vendor/SherpaOnnx.xcframework
         embed: false
       - framework: Vendor/CTranslate2Bridge.xcframework

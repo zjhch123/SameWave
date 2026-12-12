@@ -17,8 +17,8 @@ struct SameWaveApp: App {
                     .background(TrafficLightConfigurator(headerHeight: 48))
                     .modelContainer(history.container)
                     .environment(delegate.aiSettings)
-                    .environment(delegate.floatingSubtitles)
                     .modifier(SettingsSheet())
+                    .environment(delegate.floatingSubtitles)
                     .environment(delegate.settingsNavigation)
             } else {
                 StorageFailureView(message: delegate.storageError ?? String(localized: "Unknown error"))
@@ -136,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         super.init()
         coordinator.history = history
+        coordinator.aiSettings = aiSettings
         // Wire the insight engine with the user's settings so live captions can be
         // summarized (and history meetings generated on demand).
         if let history {
@@ -190,7 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if isTerminating {
             return .terminateLater
         }
-        if !coordinator.isRunning && coordinator.llamaServerStatus == .stopped {
+        if !coordinator.isRunning && !coordinator.hasRunningLocalServers {
             return coordinator.persistNow() ? .terminateNow : .terminateCancel
         }
         isTerminating = true

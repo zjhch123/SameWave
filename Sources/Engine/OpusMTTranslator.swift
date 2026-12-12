@@ -28,7 +28,7 @@ private final class OwnedCT2Handle {
 
 /// Fast CPU INT8 Opus-MT en-zh draft translator backed by `CTranslate2Bridge.xcframework`.
 /// Protects matched vocabulary terms with opaque `QX<n>` placeholders so instant drafts preserve
-/// exact English terms before Qwen commits (falling back to raw translation if any placeholder drops).
+/// exact English terms before the local translation model commits (falling back to raw translation if any placeholder drops).
 actor OpusMTTranslator: DraftTranslatorProtocol {
     nonisolated let unownedExecutor: UnownedSerialExecutor
     private let queue: DispatchSerialQueue
@@ -102,15 +102,16 @@ actor OpusMTTranslator: DraftTranslatorProtocol {
         let candidatePrefixes = ["QX", "QZ", "Q9X", "XKQ"]
         let prefix = candidatePrefixes.first { !source.localizedCaseInsensitiveContains($0) } ?? "QX9K"
 
-        var tokenByTerm: [String: String] = [:]
+        var tokenByReplacement: [String: String] = [:]
         var placeholders: [(token: String, term: String)] = []
         let masked = GlossaryMatcher.rewrite(source, matches: matches) { match in
-            if let existing = tokenByTerm[match.canonicalTerm] {
+            let replacement = match.replacementTarget
+            if let existing = tokenByReplacement[replacement] {
                 return existing
             }
             let token = "\(prefix)\(placeholders.count)"
-            tokenByTerm[match.canonicalTerm] = token
-            placeholders.append((token: token, term: match.canonicalTerm))
+            tokenByReplacement[replacement] = token
+            placeholders.append((token: token, term: replacement))
             return token
         }
         return (masked, placeholders)

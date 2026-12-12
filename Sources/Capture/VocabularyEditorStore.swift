@@ -32,7 +32,13 @@ final class VocabularyEditorStore {
     var scopeLabel: String { scope == .meeting ? String(localized: "This meeting") : String(localized: "Across meetings") }
     var phrases: [String] { readPhrases() }
     var manualPhrases: [String] { SpeechVocabularySettings.phrases(from: manualText) }
-    var hasInvalidManualInput: Bool { manualPhrases.contains { !VocabularyGenerator.isValidPhrase($0) } }
+    var hasInvalidManualInput: Bool {
+        manualText
+            .components(separatedBy: .newlines)
+            .map(\.trimmed)
+            .filter { !$0.isEmpty }
+            .contains { !VocabularyGenerator.isValidPhrase($0) }
+    }
 
     convenience init(aiSettings: AISettings, settings: SpeechVocabularySettings) {
         self.init(scope: .personal, aiSettings: aiSettings,

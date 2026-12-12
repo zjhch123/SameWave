@@ -5,6 +5,7 @@ struct MeetingPreparationView: View {
     let record: MeetingRecord
     let history: MeetingHistoryStore
     let editor: VocabularyEditorStore
+    let onTitleSaved: (() -> Void)?
     let onDone: (() -> Void)?
     @State private var title: String
     @State private var error: String?
@@ -17,10 +18,13 @@ struct MeetingPreparationView: View {
     @State private var inheritanceNotice: String?
 
     init(record: MeetingRecord, history: MeetingHistoryStore,
-         editor: VocabularyEditorStore, onDone: (() -> Void)? = nil) {
+         editor: VocabularyEditorStore,
+         onTitleSaved: (() -> Void)? = nil,
+         onDone: (() -> Void)? = nil) {
         self.record = record
         self.history = history
         self.editor = editor
+        self.onTitleSaved = onTitleSaved
         self.onDone = onDone
         _title = State(initialValue: record.userTitle)
     }
@@ -290,6 +294,7 @@ struct MeetingPreparationView: View {
             try history.save()
             title = record.userTitle
             error = nil
+            onTitleSaved?()
         } catch { self.error = String(localized: "Could not save title: \(error.localizedDescription)") }
     }
 }
