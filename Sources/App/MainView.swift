@@ -1,46 +1,99 @@
+import AppKit
 import SwiftUI
 
 struct MainView: View {
     @Bindable var coordinator: CaptureCoordinator
 
-    @State private var sidebarOpen = true
     @AppStorage("inspectorOpen") private var inspectorOpen = true
     @AppStorage("inspectorWidth") private var inspectorWidth: Double = 296
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var sidebarOpenBinding: Binding<Bool> {
+        Binding(
+            get: { coordinator.uiState.sidebarOpen },
+            set: { coordinator.uiState.sidebarOpen = $0 }
+        )
+    }
+
+    private var showsFloatingDock: Bool {
+        coordinator.selectedHistoryRecord == nil && coordinator.workspaceRecord != nil
+    }
 
     var body: some View {
-        HStack(spacing: 0) {
-            if sidebarOpen {
-                MeetingSidebar(coordinator: coordinator, selectedRecord: $coordinator.selectedHistoryRecord)
-                    .frame(width: 248)
-                    .transition(.move(edge: .leading).combined(with: .opacity))
+        ZStack {
+            HStack(spacing: 0) {
+                if coordinator.uiState.sidebarOpen {
+                    MeetingSidebar(coordinator: coordinator, selectedRecord: $coordinator.selectedHistoryRecord)
+                        .frame(width: 248)
+                        .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+                }
+
+                MeetingStage(
+                    coordinator: coordinator,
+                    sidebarOpen: sidebarOpenBinding,
+                    inspectorOpen: $inspectorOpen,
+                    selectedRecord: $coordinator.selectedHistoryRecord
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if inspectorOpen {
+                    Color.clear.frame(width: 1)
+                    InsightInspector(coordinator: coordinator)
+                        .frame(width: inspectorWidth)
+                        .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if inspectorOpen {
+                    InspectorResizeHandle(width: $inspectorWidth, minWidth: 248, maxWidth: 620)
+                        .offset(x: -inspectorWidth + 6)
+                }
             }
 
-            MeetingStage(
-                coordinator: coordinator,
-                sidebarOpen: $sidebarOpen,
-                inspectorOpen: $inspectorOpen,
-                selectedRecord: $coordinator.selectedHistoryRecord
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if inspectorOpen {
-                Color.clear.frame(width: 1)
-                InsightInspector(coordinator: coordinator)
-                    .frame(width: inspectorWidth)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            // Floating non-blocking Undo Toast anchored safely above the dock when visible.
+            VStack {
+                Spacer()
+                UndoToastView(center: coordinator.undoCenter)
+                    .padding(.bottom, showsFloatingDock ? 84 : 22)
             }
-        }
-        .overlay(alignment: .trailing) {
-            if inspectorOpen {
-                InspectorResizeHandle(width: $inspectorWidth, minWidth: 248, maxWidth: 620)
-                    .offset(x: -inspectorWidth + 6)
+            .allowsHitTesting(coordinator.undoCenter.currentToast != nil)
+            .zIndex(15)
+
+            if coordinator.uiState.isCommandPalettePresented {
+                CommandPaletteView(
+                    coordinator: coordinator,
+                    inspectorOpen: $inspectorOpen,
+                    onDismiss: { coordinator.uiState.closeCommandPalette() }
+                )
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+                .zIndex(20)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SameWaveColors.canvas)
         .ignoresSafeArea(.container, edges: .top)
-        .animation(.easeOut(duration: 0.2), value: sidebarOpen)
-        .animation(.easeOut(duration: 0.2), value: inspectorOpen)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: coordinator.uiState.sidebarOpen)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: inspectorOpen)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: coordinator.uiState.isCommandPalettePresented)
+        .onChange(of: coordinator.uiState.inspectorToggleToken) { _, _ in
+            inspectorOpen.toggle()
+        }
+        .onChange(of: coordinator.uiState.inspectorRevealToken) { _, _ in
+            if !inspectorOpen { inspectorOpen = true }
+        }
+        .onKeyPress(characters: CharacterSet(charactersIn: "zZ"), phases: .down) { press in
+            guard press.modifiers == .command, coordinator.undoCenter.canUndo else { return .ignored }
+            // Preserve standard text editing undo when the focused text editor has undoable input.
+            if let textView = NSApp.keyWindow?.firstResponder as? NSTextView,
+               textView.isEditable,
+               textView.undoManager?.canUndo == true {
+                return .ignored
+            }
+            return coordinator.undoCenter.undo() ? .handled : .ignored
+        }
+        .onDisappear {
+            coordinator.undoCenter.commitPending()
+        }
     }
 }
 

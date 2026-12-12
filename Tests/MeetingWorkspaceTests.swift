@@ -185,7 +185,7 @@ final class MeetingWorkspaceTests: XCTestCase {
         XCTAssertEqual(try history.context.fetchCount(FetchDescriptor<MeetingDocument>()), 2)
     }
 
-    func testDefinitionReorderingPersistsAndRemovalConfirmationPreservesSavedVersions() throws {
+    func testDefinitionReorderingPersistsAndUndoableRemovalPreservesSavedVersions() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
@@ -202,18 +202,16 @@ final class MeetingWorkspaceTests: XCTestCase {
             try history.moveDefinition(id: moved.id, to: 0, in: record)
             XCTAssertEqual(record.orderedDefinitions.map(\.title), ["Follow-ups", "Risks", "Decisions"])
             XCTAssertEqual(record.orderedDefinitions.map(\.orderIndex), [0, 1, 2])
-            var removal = InsightRemovalState()
-            removal.request(moved.template)
-            XCTAssertEqual(record.definitions.count, 3)
-            removal.cancel()
-            XCTAssertNil(removal.pending)
-            XCTAssertEqual(record.definitions.count, 3)
-            removal.request(moved.template)
-            try removal.confirm { template in
-                history.context.delete(try XCTUnwrap(record.definitions.first { $0.id == template.id }))
-                try history.save()
-            }
-            XCTAssertNil(removal.pending)
+            let snapshot = try history.removeDefinition(moved, from: record)
+            XCTAssertEqual(record.definitions.count, 2)
+            XCTAssertEqual(record.insightSnapshots.count, 1)
+            XCTAssertEqual(record.archivedInsightConfigurations.first?.title, "Follow-ups")
+            // Undoing restores exact identity and order.
+            try history.restoreDefinition(snapshot, into: record)
+            XCTAssertEqual(record.orderedDefinitions.map(\.title), ["Follow-ups", "Risks", "Decisions"])
+            XCTAssertEqual(record.orderedDefinitions[0].id, snapshot.id)
+            // Finalizing removal leaves archived saved versions readable.
+            _ = try history.removeDefinition(record.orderedDefinitions[0], from: record)
             XCTAssertEqual(record.definitions.count, 2)
             XCTAssertEqual(record.insightSnapshots.count, 1)
             XCTAssertEqual(record.archivedInsightConfigurations.first?.title, "Follow-ups")
@@ -221,7 +219,7 @@ final class MeetingWorkspaceTests: XCTestCase {
         let reopened = try MeetingHistoryStore(configuration: ModelConfiguration(url: url))
         let saved = try XCTUnwrap(reopened.record(id: id))
         XCTAssertEqual(saved.orderedDefinitions.map(\.title), ["Risks", "Decisions"])
-        XCTAssertEqual(saved.orderedDefinitions.map(\.orderIndex), [1, 2])
+        XCTAssertEqual(saved.orderedDefinitions.map(\.orderIndex), [0, 1])
         XCTAssertEqual(saved.insightSnapshots.count, 1)
     }
 

@@ -5,6 +5,7 @@ struct MeetingPreparationView: View {
     let record: MeetingRecord
     let history: MeetingHistoryStore
     let editor: VocabularyEditorStore
+    let externalUndoCenter: UndoToastCenter?
     let onTitleSaved: (() -> Void)?
     let onDone: (() -> Void)?
     @State private var title: String
@@ -13,21 +14,26 @@ struct MeetingPreparationView: View {
     @State private var editingDefinition: InsightDefinition?
     @State private var addingDefinition = false
     @State private var showingArchive = false
-    @State private var removal = InsightRemovalState()
+    @State private var localUndoCenter = UndoToastCenter()
     @State private var setupSources: [MeetingRecord] = []
     @State private var inheritanceNotice: String?
 
     init(record: MeetingRecord, history: MeetingHistoryStore,
          editor: VocabularyEditorStore,
+         undoCenter: UndoToastCenter? = nil,
          onTitleSaved: (() -> Void)? = nil,
          onDone: (() -> Void)? = nil) {
         self.record = record
         self.history = history
         self.editor = editor
+        self.externalUndoCenter = undoCenter
         self.onTitleSaved = onTitleSaved
         self.onDone = onDone
         _title = State(initialValue: record.userTitle)
     }
+
+    private var activeUndoCenter: UndoToastCenter { externalUndoCenter ?? localUndoCenter }
+    private var showsLocalToastOverlay: Bool { externalUndoCenter == nil }
 
     private var importer: VocabularyImportController { editor.importer }
     private var availableSetupSources: [MeetingRecord] {
@@ -183,7 +189,7 @@ struct MeetingPreparationView: View {
                                     moveUp: { moveDefinition(definition.id, to: index - 1) },
                                     moveDown: { moveDefinition(definition.id, to: index + 1) },
                                     edit: { editingDefinition = definition },
-                                    remove: { removal.request(definition.template) },
+                                    remove: { removeDefinitionOptimistically(definition) },
                                     moveToEnd: { dropDefinition($0, before: nil) }) { id in
                                         dropDefinition(id, before: definition.id)
                                 }
@@ -212,11 +218,11 @@ struct MeetingPreparationView: View {
                         .modifier(SettingsSheet())
                 }
                 .sheet(item: $editingDefinition) { definition in
-                    InsightDefinitionEditor(record: record, history: history, definition: definition)
+                    InsightDefinitionEditor(record: record, history: history, definition: definition, undoCenter: activeUndoCenter)
                         .modifier(SettingsSheet())
                 }
                 .sheet(isPresented: $addingDefinition) {
-                    InsightDefinitionEditor(record: record, history: history, definition: nil)
+                    InsightDefinitionEditor(record: record, history: history, definition: nil, undoCenter: activeUndoCenter)
                         .modifier(SettingsSheet())
                 }
                 .sheet(isPresented: $showingArchive) {
@@ -226,6 +232,12 @@ struct MeetingPreparationView: View {
         }
         .background(SameWaveColors.canvas)
         .foregroundStyle(SameWaveColors.primaryText)
+        .overlay(alignment: .bottom) {
+            if showsLocalToastOverlay {
+                UndoToastView(center: localUndoCenter)
+                    .padding(.bottom, 16)
+            }
+        }
         .onAppear {
             do {
                 var descriptor = FetchDescriptor<MeetingRecord>(
@@ -234,13 +246,26 @@ struct MeetingPreparationView: View {
                 setupSources = try history.context.fetch(descriptor).filter { $0.id != record.id && $0.hasReusableSetup }
             } catch { self.error = error.localizedDescription }
         }
-        .modifier(InsightRemovalConfirmation(state: $removal, remove: { template in
-            guard let definition = record.definitions.first(where: { $0.id == template.id }) else {
-                throw LLMError.invalidRequest(String(localized: "This insight is no longer available."))
+        .onDisappear {
+            if showsLocalToastOverlay {
+                localUndoCenter.commitPending()
             }
-            history.context.delete(definition)
-            try history.save()
-        }, onError: { error = $0.localizedDescription }))
+        }
+    }
+
+    private func removeDefinitionOptimistically(_ definition: InsightDefinition) {
+        do {
+            let snapshot = try history.removeDefinition(definition, from: record)
+            error = nil
+            activeUndoCenter.enqueue(
+                message: String(localized: "Removed \u{201c}\(snapshot.title)\u{201d}"),
+                onUndo: {
+                    try history.restoreDefinition(snapshot, into: record)
+                }
+            )
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     private func inheritSetup(from source: MeetingRecord) {

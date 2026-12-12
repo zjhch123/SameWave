@@ -91,7 +91,7 @@ flowchart LR
 
 Turning off AI synchronously asks app assembly to cancel the coordinator’s insight, refinement/title, and meeting vocabulary owners, plus personal vocabulary extraction and settings service checks. Cancellation preserves local work and retained results. `AISettings.isAvailable` combines the master switch with connection validity; `isConfigured` includes connection, context-window, and credential-storage validity.
 
-Workspace presentation checks `isEnabled` separately: explicitly disabled AI has no Refine, Generate, Refresh, extraction, AI Settings gear, or enable-AI launcher. Saved insight versions, summaries, and Original/Refined display remain available offline. Enabled but unconfigured AI keeps configuration guidance. The permanent sidebar Settings footer is independent of AI state, inspector visibility, and meeting selection; General always retains the master toggle.
+Workspace presentation checks `isEnabled` separately: explicitly disabled AI has no Refine, Generate, Refresh, extraction, or enable-AI launcher. Saved insight versions, summaries, and Original/Refined display remain available offline. Enabled but unconfigured AI keeps configuration guidance. Settings lives exclusively in the permanent sidebar footer and `⌘,` (independent of AI state, inspector visibility, and meeting selection); General always retains the master toggle.
 
 `CaptureCoordinator` orchestrates runtime work; `CaptionStore` is the only write boundary for the live conversation model. SwiftUI views primarily read observable state and invoke coordinator actions.
 
@@ -154,11 +154,12 @@ The main control dock, floating subtitle hover bar, and Settings > General all r
 
 ### 5.6 Presentation
 
-- [`MainView.swift`](../Sources/App/MainView.swift): three-column container, draggable Inspector width, long-lived translation-session attachment.
+- [`MainView.swift`](../Sources/App/MainView.swift): three-column container, draggable Inspector width, floating [`UndoToastCenter.swift`](../Sources/Shared/UndoToastCenter.swift) undo banner overlay (`⌘Z`), [`CommandPaletteView.swift`](../Sources/App/CommandPaletteView.swift) (`⌘K`), and long-lived translation-session attachment.
   The inspector seam reserves one layout point at rest, hover, and drag. Its raised ten-point grab strip extends three points into the meeting pane and seven into the inspector, above adjacent native scrollbars; the wider hover highlight is an overlay and never reflows either pane.
-- [`MeetingSidebar.swift`](../Sources/App/MeetingSidebar.swift): SwiftData history query, selection, deletion, and per-meeting background AI activity.
-- [`MeetingStage.swift`](../Sources/App/MeetingStage.swift): preparation/live/history stage, header, timer, capture controls; `MeetingPreparationView.swift` edits owned preparation.
-- [`InsightInspector.swift`](../Sources/App/InsightInspector.swift): peer insight cards, live/history generation, independent saved versions, offline reading, and save retry.
+- [`CommandPaletteModel.swift`](../Sources/Shared/CommandPaletteModel.swift) & [`CommandPaletteView.swift`](../Sources/App/CommandPaletteView.swift): fuzzy-searchable `⌘K` Command Palette covering workspace actions and instant meeting switching, plus shared `WorkspaceUIState` coordinating menu commands, sheets, and inline search.
+- [`MeetingSidebar.swift`](../Sources/App/MeetingSidebar.swift): SwiftData history query, quick filter & `⌘K` affordance, optimistic undoable deletion, hover/context-menu actions, permanent single Settings footer (`⌘,`), and per-meeting background AI activity.
+- [`MeetingStage.swift`](../Sources/App/MeetingStage.swift): context-aware preparation/live/history stage, self-explanatory labeled header, inline [`TranscriptSearch.swift`](../Sources/History/TranscriptSearch.swift) (`⌘F`) bar with match counter and jump highlights, timer, and capture dock; `MeetingPreparationView.swift` edits owned preparation.
+- [`InsightInspector.swift`](../Sources/App/InsightInspector.swift): intent-driven ungenerated launch card (`Generate Insights ⌘⇧G`), inline `+ Add Insight` management, peer insight cards with hover-disclosed secondary actions, live/history generation, independent saved versions, offline reading, and save retry.
 - [`CaptionsView.swift`](../Sources/Meeting/CaptionsView.swift): live paragraph list with dedicated Chinese and English blocks at natural height (no height reservation) and reader-controlled scroll-follow.
 - [`HistoryDetailView.swift`](../Sources/History/HistoryDetailView.swift): observed saved-line snapshot, one Section index, and original-source paragraph grouping. [`HistoryTranscriptView.swift`](../Sources/History/HistoryTranscriptView.swift) presents a single selectable AppKit text document, measuring its complete extent when text or width changes.
 - [`InsightResultCard.swift`](../Sources/Insights/InsightResultCard.swift): concise results with independent reading state, history, and local save retry. [`MeetingSummaryCards.swift`](../Sources/Insights/MeetingSummaryCards.swift) renders the expanded named sections.

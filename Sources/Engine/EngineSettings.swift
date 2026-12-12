@@ -23,6 +23,14 @@ enum AudioSourceMode: String, CaseIterable, Codable, Identifiable, Sendable {
         case .both: String(localized: "Both")
         }
     }
+
+    var symbolName: String {
+        switch self {
+        case .system: "speaker.wave.2"
+        case .microphone: "mic"
+        case .both: "waveform.badge.mic"
+        }
+    }
 }
 
 enum FinalTranslationMode: String, CaseIterable, Codable, Identifiable, Sendable {

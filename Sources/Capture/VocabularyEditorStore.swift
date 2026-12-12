@@ -105,12 +105,26 @@ final class VocabularyEditorStore {
         }
     }
 
-    func remove(_ phrase: String) {
+    func remove(_ phrase: String, undoCenter: UndoToastCenter? = nil) {
+        guard phrases.contains(phrase) else { return }
         commit {
             try replacePhrases(phrases.filter { $0 != phrase })
             if editingPhrase == phrase { cancelEditing() }
             vocabularyMessage = String(localized: "Term removed")
+            undoCenter?.enqueue(
+                message: String(localized: "Removed \"\(phrase)\""),
+                onUndo: { [weak self] in
+                    try self?.restorePhrase(phrase)
+                }
+            )
         }
+    }
+
+    func restorePhrase(_ phrase: String) throws {
+        let updated = SpeechVocabularySettings.normalized(phrases + [phrase])
+        try replacePhrases(updated)
+        vocabularyError = nil
+        vocabularyMessage = String(localized: "Restored \"\(phrase)\"")
     }
 
     private func commit(_ operation: () throws -> Void) {

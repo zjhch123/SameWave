@@ -63,7 +63,7 @@ final class MainViewRenderingTests: XCTestCase {
                 ai.isEnabled = enabled
                 defaults.set(true, forKey: "inspectorOpen")
                 coordinator.selectedHistoryRecord = record
-                let generationIDs = ["stage.refineButton", "inspector.aiSettingsButton", "inspector.generateAll"]
+                let generationIDs = ["stage.refineButton", "inspector.generateAll"]
                     + record.orderedDefinitions.map { "insight.generate.\($0.id)" }
                     + ["insight.generate.\(InsightConfiguration.summary.id)"]
                 try await render(MainView(coordinator: coordinator).defaultAppStorage(defaults)
@@ -71,10 +71,11 @@ final class MainViewRenderingTests: XCTestCase {
                     size: NSSize(width: 1160, height: 800), name: "issues-main-ai-\(enabled)-\(theme)-\(suffix)",
                     expectedLabels: ["Saved refined transcript.", "Saved analysis stays readable."]
                         + [String(localized: "Settings"), String(localized: "Original"), String(localized: "Refined")],
-                    absentLabels: enabled ? [] : ["Generate", "Refresh", "Enable AI Services", "Configure AI Services", "生成", "刷新", "启用 AI 服务", "配置 AI 服务"],
+                    absentLabels: (enabled ? [] : ["Generate", "Refresh", "Enable AI Services", "Configure AI Services", "生成", "刷新", "启用 AI 服务", "配置 AI 服务"])
+                        + ["Add an insight in Meeting Preparation.", "No content yet."],
                     appearance: appearance,
-                    expectedAccessibilityIDs: ["sidebar.settingsButton"] + (enabled ? generationIDs : []),
-                    absentAccessibilityIDs: enabled ? [] : generationIDs)
+                    expectedAccessibilityIDs: ["sidebar.settingsButton", "inspector.addInsightButton"] + (enabled ? generationIDs : []),
+                    absentAccessibilityIDs: ["inspector.aiSettingsButton"] + (enabled ? [] : generationIDs))
             }
             defaults.set(false, forKey: "inspectorOpen")
             try await render(MainView(coordinator: coordinator).defaultAppStorage(defaults)
@@ -681,7 +682,7 @@ final class MainViewRenderingTests: XCTestCase {
         try await render(InsightResultCard(meetingID: record.id, configuration: definition.configuration, snapshots: record.insightSnapshots,
             tone: 1, state: .failed("The AI service is unavailable. Try again."), canGenerate: true, generate: {}),
             size: NSSize(width: 240, height: 360), name: "phase2-insight-failure",
-            expectedLabels: ["Launch depends on"], absentLabels: ["Details", "Generate", "Retry"])
+            expectedLabels: ["Launch depends on", "Retry"], absentLabels: ["Details"])
         history.context.delete(definition)
         try history.save()
         try await render(ArchivedInsightResults(record: record),
@@ -978,23 +979,25 @@ final class MainViewRenderingTests: XCTestCase {
 
     func testMeetingSectionsExistBeforeGenerationAndThroughFailure() async throws {
         let meetingID = UUID()
-        let states: [(String, InsightEngine.State?)] = [
-            ("empty", nil), ("generating", .generating),
-            ("failed", .failed("The AI service is unavailable. Try again.")), ("cancelled", .cancelled)
+        let states: [(String, InsightEngine.State?, [String])] = [
+            ("empty", nil, ["Topics", "Suggestions", "Action Items", "Decisions", "Open Questions", "Generate"]),
+            ("generating", .generating, ["Generating", "Stop"]),
+            ("failed", .failed("The AI service is unavailable. Try again."), ["Topics", "Suggestions", "Retry"]),
+            ("cancelled", .cancelled, ["Topics", "Suggestions", "Action Items", "Decisions", "Open Questions"])
         ]
-        for (name, state) in states {
+        for (name, state, expected) in states {
             try await render(InsightResultCard(meetingID: meetingID, configuration: .summary, snapshots: [],
-                state: state, canGenerate: true, generate: {}, stop: {}),
-                size: NSSize(width: 216, height: 660), name: "phase2-sections-\(name)",
-                expectedLabels: ["Topics", "Suggestions", "Action Items", "Decisions", "Open Questions", "No content yet."],
-                absentLabels: ["Full Meeting Summary", "No decisions recorded.", "Details"])
+                state: state, canGenerate: true, primaryCTA: state == nil, generate: {}, stop: {}),
+                size: NSSize(width: 240, height: 420), name: "phase2-sections-\(name)",
+                expectedLabels: expected,
+                absentLabels: ["Full Meeting Summary", "No content yet.", "No decisions recorded.", "Details"])
         }
         let history = try Phase2Fixture.history()
         let record = try history.createDraft(translateToChinese: false)
         let unsaved = Phase2Fixture.snapshot(record: record)
         try await render(InsightResultCard(meetingID: record.id, configuration: .summary, snapshots: [],
             state: .unsaved("The result could not be saved."), unsaved: [unsaved], generate: {}, retrySave: { _ in }),
-            size: NSSize(width: 216, height: 820), name: "phase2-sections-unsaved",
+            size: NSSize(width: 240, height: 820), name: "phase2-sections-unsaved",
             expectedLabels: ["Topics", "Suggestions", "Action Items", "Decisions", "Open Questions", "Retry Save"],
             absentLabels: ["Full Meeting Summary", "No content yet.", "Details"])
     }
@@ -1038,13 +1041,14 @@ final class MainViewRenderingTests: XCTestCase {
         XCTAssertEqual(engine.states.values.filter { $0 == .generating }.count, 2)
         try await render(InsightInspector(coordinator: coordinator)
             .environment(settings).environment(Phase2Fixture.settingsNavigation(settings, defaults: defaults)).defaultAppStorage(defaults),
-            size: NSSize(width: 240, height: 620), name: "phase2-custom-batch",
-            expectedLabels: ["Custom Insights", "Stop", "Updating", "Your insight will appear here."],
-            absentLabels: ["Generate when you’re ready."])
+            size: NSSize(width: 260, height: 620), name: "phase2-custom-batch",
+            expectedLabels: ["Custom Insights", "Stop", "Generating"],
+            absentLabels: ["No content yet."])
         engine.cancelBatch(record.id)
         try await render(InsightResultCard(meetingID: record.id, configuration: definition.configuration, snapshots: [],
-            state: .queued, generate: {}, stop: {}), size: NSSize(width: 240, height: 340), name: "phase2-custom-queued",
-            expectedLabels: ["Queued", "Stop", "Your insight will appear here."])
+            state: .queued, generate: {}, stop: {}), size: NSSize(width: 260, height: 340), name: "phase2-custom-queued",
+            expectedLabels: ["Queued", "Stop"],
+            absentLabels: ["No content yet."])
     }
 
     func testKeyPointExpansionRestoresAcrossViewsAndVersionsWithoutAffectingOtherInsights() async throws {
@@ -1100,8 +1104,11 @@ final class MainViewRenderingTests: XCTestCase {
         defaults.set(true, forKey: "inspectorOpen")
         defaults.set(300.0, forKey: "inspectorWidth")
 
-        let aiSettings = AISettings(defaults: defaults)
+        let aiSettings = AISettings(defaults: defaults, initialAPIKey: "test-key")
         aiSettings.isEnabled = true
+        aiSettings.selectedProviderID = "custom"
+        aiSettings.customAPIAddress = "https://example.com/v1"
+        aiSettings.customModel = "gpt-5"
         let engineSettings = EngineSettings(defaults: defaults)
         engineSettings.translateToChinese = true
         engineSettings.overlayLayout = .stacked
@@ -1267,41 +1274,96 @@ final class MainViewRenderingTests: XCTestCase {
             }
         }
 
-        // Main Window views in Light & Dark
+        // Main Window views in Light & Dark (including all 5 UI craft audit states)
+        let chinese = Bundle.main.preferredLocalizations.first == "zh-Hans"
+        let localeTag = chinese ? "zh" : "en"
+
+        // Ungenerated ended meeting (directly validates fix for owner's screenshot critique)
+        let ungeneratedEnded = MeetingRecord(
+            startedAt: Date().addingTimeInterval(-7_200),
+            endedAt: Date().addingTimeInterval(-5_400),
+            translateToChinese: true,
+            lineCount: 2,
+            status: .ended,
+            aiTitle: "Q4 Architecture & Platform Sync",
+            lines: [
+                TranscriptLine(
+                    speaker: .remote(label: "S1"),
+                    sourceText: "Let's finalize the rollout milestones and check if security review is green.",
+                    targetText: "我们来确认发布里程碑，并检查安全审核是否已通过。",
+                    spokenAt: Date().addingTimeInterval(-7_150),
+                    orderIndex: 0, sectionId: 0, segmentId: 0, startOffsetSec: 0, endOffsetSec: 4
+                ),
+                TranscriptLine(
+                    speaker: .mine,
+                    sourceText: "All dashboards look healthy and we are ready for Friday's bootstrap.",
+                    targetText: "所有监控面板都正常，我们已准备好周五执行 bootstrap。",
+                    spokenAt: Date().addingTimeInterval(-7_080),
+                    orderIndex: 1, sectionId: 1, segmentId: 1, startOffsetSec: 6, endOffsetSec: 11
+                ),
+            ]
+        )
+        let customA = InsightDefinition(title: "Delivery Risks", prompt: "List delivery risks", orderIndex: 0)
+        customA.record = ungeneratedEnded
+        let customB = InsightDefinition(title: "Executive Summary", prompt: "Summarize key points", orderIndex: 1)
+        customB.record = ungeneratedEnded
+        history.context.insert(ungeneratedEnded)
+        history.context.insert(customA)
+        history.context.insert(customB)
+
+        // Empty-transcript ended meeting edge state
+        let emptyEnded = MeetingRecord(
+            startedAt: Date().addingTimeInterval(-9_000),
+            endedAt: Date().addingTimeInterval(-8_950),
+            translateToChinese: false,
+            lineCount: 0,
+            status: .ended,
+            aiTitle: "Quick Mic Check"
+        )
+        history.context.insert(emptyEnded)
+        try history.save()
+
         let mainSize = NSSize(width: 1220, height: 760)
+        let mainView = MainView(coordinator: coordinator)
+            .modelContainer(history.container)
+            .environment(aiSettings)
+            .environment(floating)
+            .environment(navigation)
+            .defaultAppStorage(defaults)
+
         for (tag, appName) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            // (a) Ended meeting with ungenerated insights (Light + Dark)
+            await coordinator.openHistory(ungeneratedEnded)
+            coordinator.uiState.closeTranscriptSearch()
+            coordinator.uiState.closeCommandPalette()
+            try await dumpAudit(mainView, size: mainSize, filename: "audit-ended-ungenerated-\(tag)-\(localeTag).png", appearance: appName)
+
             // Live captions workspace
             await coordinator.loadSession(liveRecord)
             coordinator.store.upsert(s0); coordinator.store.upsert(s1); coordinator.store.upsert(s2)
-            let mainView = MainView(coordinator: coordinator)
-                .modelContainer(history.container)
-                .environment(aiSettings)
-                .environment(floating)
-                .environment(navigation)
-                .defaultAppStorage(defaults)
-            try await dumpAudit(mainView, size: mainSize, filename: "main-live-\(tag).png", appearance: appName)
+            try await dumpAudit(mainView, size: mainSize, filename: "main-live-\(tag)-\(localeTag).png", appearance: appName)
 
-            // History view
+            // Populated history view
             await coordinator.openHistory(ended)
-            try await dumpAudit(mainView, size: mainSize, filename: "main-history-\(tag).png", appearance: appName)
+            try await dumpAudit(mainView, size: mainSize, filename: "main-history-\(tag)-\(localeTag).png", appearance: appName)
 
-            // Preparation view
+            // Preparation / Draft view
             await coordinator.loadSession(draft)
-            try await dumpAudit(mainView, size: mainSize, filename: "main-preparation-\(tag).png", appearance: appName)
+            try await dumpAudit(mainView, size: mainSize, filename: "main-preparation-\(tag)-\(localeTag).png", appearance: appName)
 
-            // Settings: Subtitles tab (with Live Preview) & Models tab
+            // Settings: Subtitles, Models, Vocabulary
             navigation.selectedTab = .subtitles
             try await dumpAudit(
                 SettingsView().environment(navigation).environment(floating),
                 size: NSSize(width: 600, height: 540),
-                filename: "settings-subtitles-\(tag).png",
+                filename: "settings-subtitles-\(tag)-\(localeTag).png",
                 appearance: appName
             )
             navigation.selectedTab = .models
             try await dumpAudit(
                 SettingsView().environment(navigation).environment(floating),
                 size: NSSize(width: 600, height: 540),
-                filename: "settings-models-\(tag).png",
+                filename: "settings-models-\(tag)-\(localeTag).png",
                 appearance: appName
             )
             navigation.vocabularyEditor.isAddingTerms = true
@@ -1309,11 +1371,49 @@ final class MainViewRenderingTests: XCTestCase {
             try await dumpAudit(
                 SettingsView().environment(navigation).environment(floating),
                 size: NSSize(width: 600, height: 540),
-                filename: "settings-vocabulary-\(tag).png",
+                filename: "settings-vocabulary-\(tag)-\(localeTag).png",
                 appearance: appName
             )
             navigation.vocabularyEditor.isAddingTerms = false
         }
+
+        // (b) Ended meeting with populated insights + ⌘F transcript search bar (Light)
+        await coordinator.openHistory(ended)
+        coordinator.uiState.openTranscriptSearch()
+        coordinator.uiState.transcriptSearch.query = "XPay"
+        try await dumpAudit(mainView, size: mainSize, filename: "audit-ended-populated-search-light-\(localeTag).png", appearance: .aqua)
+        coordinator.uiState.closeTranscriptSearch()
+
+        // (c) ⌘K Command Palette open (Dark)
+        coordinator.uiState.openCommandPalette()
+        try await dumpAudit(mainView, size: mainSize, filename: "audit-command-palette-dark-\(localeTag).png", appearance: .darkAqua)
+        coordinator.uiState.closeCommandPalette()
+
+        // (d) Undo Toast visible after optimistic delete (Light)
+        // Drain prior window's asynchronous onDisappear before triggering optimistic delete.
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(50))
+        coordinator.requestDelete(emptyEnded)
+        try await dumpAudit(mainView, size: mainSize, filename: "audit-undo-toast-light-\(localeTag).png", appearance: .aqua)
+        coordinator.undoCenter.undo()
+
+        // (e) Draft & Empty edge states (Light)
+        await coordinator.loadSession(draft)
+        try await dumpAudit(mainView, size: mainSize, filename: "audit-draft-light-\(localeTag).png", appearance: .aqua)
+
+        await coordinator.openHistory(emptyEnded)
+        try await dumpAudit(mainView, size: mainSize, filename: "audit-ended-empty-transcript-light-\(localeTag).png", appearance: .aqua)
+
+        let emptyHistory = try Phase2Fixture.history()
+        let emptyCoordinator = CaptureCoordinator(speechVocabularySettings: vocabSettings, engineSettings: engineSettings, defaults: defaults)
+        emptyCoordinator.history = emptyHistory
+        let emptyMainView = MainView(coordinator: emptyCoordinator)
+            .modelContainer(emptyHistory.container)
+            .environment(aiSettings)
+            .environment(floating)
+            .environment(navigation)
+            .defaultAppStorage(defaults)
+        try await dumpAudit(emptyMainView, size: mainSize, filename: "audit-empty-meetings-light-\(localeTag).png", appearance: .aqua)
 
         // Floating Subtitle Window states (over realistic bright slide & dark backdrop)
         await coordinator.loadSession(liveRecord)

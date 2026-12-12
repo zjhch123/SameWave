@@ -3,15 +3,23 @@ import SwiftUI
 
 struct HistoryTranscriptView: NSViewRepresentable {
     let text: NSAttributedString
+    var activeMatchRange: NSRange? = nil
+    var searchScrollToken: Int = 0
 
     func makeNSView(context: Context) -> HistoryTextScrollView {
         let view = HistoryTextScrollView()
         view.setText(text)
+        if let activeMatchRange {
+            view.scrollToRange(activeMatchRange, token: searchScrollToken)
+        }
         return view
     }
 
     func updateNSView(_ view: HistoryTextScrollView, context: Context) {
         view.setText(text)
+        if let activeMatchRange {
+            view.scrollToRange(activeMatchRange, token: searchScrollToken)
+        }
     }
 }
 
@@ -23,6 +31,9 @@ final class HistoryTextScrollView: NSScrollView {
     private var textChanged = true
     private var measuredWidth: CGFloat = -1
     private var textHeight: CGFloat = 0
+    private var lastScrolledRange: NSRange?
+    private var lastScrollToken: Int = -1
+    private var pendingScrollRange: NSRange?
 
     init() {
         storage.addLayoutManager(textLayout)
@@ -33,6 +44,8 @@ final class HistoryTextScrollView: NSScrollView {
         container.lineFragmentPadding = 0
         transcriptTextView = NSTextView(frame: .zero, textContainer: container)
         super.init(frame: .zero)
+        automaticallyAdjustsContentInsets = false
+        contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
         borderType = .noBorder
         hasVerticalScroller = true
         autohidesScrollers = true
@@ -60,9 +73,44 @@ final class HistoryTextScrollView: NSScrollView {
 
     func setText(_ text: NSAttributedString) {
         guard !storage.isEqual(to: text) else { return }
+        let plainTextChanged = storage.string != text.string
         storage.setAttributedString(text)
         textChanged = true
+        if plainTextChanged {
+            lastScrolledRange = nil
+            contentView.scroll(to: .zero)
+            reflectScrolledClipView(contentView)
+        }
         needsLayout = true
+    }
+
+    func scrollToRange(_ range: NSRange, token: Int) {
+        guard NSMaxRange(range) <= storage.length else { return }
+        guard range != lastScrolledRange || token != lastScrollToken else { return }
+        lastScrolledRange = range
+        lastScrollToken = token
+        pendingScrollRange = range
+        if !textChanged && measuredWidth > 0 {
+            performPendingScroll()
+        } else {
+            needsLayout = true
+        }
+    }
+
+    private func performPendingScroll() {
+        guard let range = pendingScrollRange, NSMaxRange(range) <= storage.length else {
+            pendingScrollRange = nil
+            return
+        }
+        pendingScrollRange = nil
+        let glyphRange = textLayout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        var rect = textLayout.boundingRect(forGlyphRange: glyphRange, in: container)
+        rect.origin.x += transcriptTextView.textContainerOrigin.x
+        rect.origin.y += transcriptTextView.textContainerOrigin.y
+        let viewport = contentSize
+        let targetY = max(0, min(rect.midY - viewport.height * 0.35, max(0, transcriptTextView.frame.height - viewport.height)))
+        contentView.scroll(to: NSPoint(x: 0, y: targetY))
+        reflectScrolledClipView(contentView)
     }
 
     override func layout() {
@@ -72,7 +120,7 @@ final class HistoryTextScrollView: NSScrollView {
         let origin = contentView.bounds.origin
         if textChanged || measuredWidth != viewport.width {
             let inset = max(40, (viewport.width - 800) / 2)
-            transcriptTextView.textContainerInset = NSSize(width: inset, height: 24)
+            transcriptTextView.textContainerInset = NSSize(width: inset, height: 36)
             container.containerSize = NSSize(width: max(1, viewport.width - inset * 2),
                                              height: .greatestFiniteMagnitude)
             textLayout.ensureLayout(for: container)
@@ -80,11 +128,14 @@ final class HistoryTextScrollView: NSScrollView {
             measuredWidth = viewport.width
             textChanged = false
         }
-        let size = NSSize(width: viewport.width, height: max(viewport.height, textHeight + 64))
+        let size = NSSize(width: viewport.width, height: max(viewport.height, textHeight + 88))
         if transcriptTextView.frame.size != size {
             transcriptTextView.setFrameSize(size)
             contentView.scroll(to: NSPoint(x: 0, y: min(origin.y, max(0, size.height - viewport.height))))
             reflectScrolledClipView(contentView)
+        }
+        if pendingScrollRange != nil {
+            performPendingScroll()
         }
     }
 }

@@ -57,6 +57,9 @@ final class CaptureCoordinator {
     }
 
     let store = CaptionStore()
+    let undoCenter = UndoToastCenter()
+    let uiState = WorkspaceUIState()
+    private(set) var pendingDeletedRecordIDs: Set<UUID> = []
 
     private let speechVocabularySettings: SpeechVocabularySettings
     let defaultInsights: DefaultInsightSettings
@@ -504,6 +507,7 @@ final class CaptureCoordinator {
 
     func delete(_ record: MeetingRecord) {
         guard !(record.id == activeRecordID && isRunning), let history else { return }
+        pendingDeletedRecordIDs.remove(record.id)
         let wasCurrent = selectedRecordID == record.id
         do {
             let wasActive = record.id == activeRecordID
@@ -523,10 +527,106 @@ final class CaptureCoordinator {
         }
         if wasCurrent && selectedRecordID == nil {
             do {
-                if let next = try history.mostRecentRecord() { try selectStoredRecord(next) }
+                if let next = try history.mostRecentRecord(excluding: pendingDeletedRecordIDs) {
+                    try selectStoredRecord(next)
+                }
             } catch {
                 statusMessage = String(localized: "Meeting deleted, but another meeting could not be opened: \(error.localizedDescription)")
             }
+        }
+    }
+
+    /// Optimistically hides a meeting and queues a reversible Undo toast before permanent deletion.
+    func requestDelete(_ record: MeetingRecord) {
+        guard !(record.id == activeRecordID && isRunning),
+              !pendingDeletedRecordIDs.contains(record.id),
+              let history else { return }
+        let recordID = record.id
+        let title = record.displayTitle
+        let wasCurrent = selectedRecordID == recordID
+        let wasActive = recordID == activeRecordID
+        let wasSelected = selectedHistoryRecord?.id == recordID
+
+        // Commit any earlier pending toast first so only one deferred delete is outstanding.
+        undoCenter.commitPending()
+
+        refinements[recordID]?.invalidate()
+        insights?.cancelMeeting(recordID, deleting: false)
+        pendingDeletedRecordIDs.insert(recordID)
+
+        if wasActive {
+            resetSession(keepingTranscript: false)
+        }
+        if wasSelected {
+            selectedHistoryRecord = nil
+            if activeRecord == nil { resetSession(keepingTranscript: false) }
+        }
+        if wasCurrent && selectedRecordID == nil {
+            if let next = try? history.mostRecentRecord(excluding: pendingDeletedRecordIDs) {
+                try? selectStoredRecord(next)
+            }
+        }
+
+        undoCenter.enqueue(
+            message: String(localized: "Deleted \u{201c}\(title)\u{201d}"),
+            onUndo: { [weak self] in
+                guard let self else { return }
+                self.pendingDeletedRecordIDs.remove(recordID)
+                guard let history = self.history, let restored = try history.record(id: recordID) else { return }
+                if self.sessionState == .idle {
+                    try self.selectStoredRecord(restored)
+                }
+            },
+            onCommit: { [weak self] in
+                guard let self else { return }
+                self.pendingDeletedRecordIDs.remove(recordID)
+                guard let history = self.history,
+                      let existing = try? history.record(id: recordID),
+                      !existing.isDeleted else { return }
+                self.delete(existing)
+            }
+        )
+    }
+
+    @discardableResult
+    func renameMeeting(_ record: MeetingRecord, title: String) -> Bool {
+        guard let history else { return false }
+        do {
+            try history.renameMeeting(record, title: title)
+            if record.id == activeRecordID {
+                pushLiveTopicUpdate()
+            }
+            return true
+        } catch {
+            undoCenter.showNotice(String(localized: "Could not rename meeting: \(error.localizedDescription)"))
+            return false
+        }
+    }
+
+    @discardableResult
+    func removeDefinition(
+        _ definition: InsightDefinition,
+        from record: MeetingRecord,
+        undoCenter targetUndoCenter: UndoToastCenter? = nil
+    ) -> Bool {
+        guard let history else { return false }
+        let recordID = record.id
+        let activeUndoCenter = targetUndoCenter ?? undoCenter
+        do {
+            let snapshot = try history.removeDefinition(definition, from: record)
+            insights?.cancel(InsightKey(meetingID: recordID, definitionID: snapshot.id))
+            activeUndoCenter.enqueue(
+                message: String(localized: "Removed \u{201c}\(snapshot.title)\u{201d}"),
+                onUndo: { [weak self] in
+                    guard let self, let history = self.history,
+                          let owner = try history.record(id: recordID) else { return }
+                    try history.restoreDefinition(snapshot, into: owner)
+                }
+            )
+            return true
+        } catch {
+            activeUndoCenter.showNotice(error.localizedDescription)
+            return false
         }
     }
 
@@ -560,6 +660,7 @@ final class CaptureCoordinator {
     /// Returns `true` if state was persisted cleanly, `false` if saving failed.
     @discardableResult
     func prepareForTermination(timeout: Duration = .seconds(5)) async -> Bool {
+        undoCenter.commitPending()
         audioTeardownWaiters += 1
         defer { audioTeardownWaiters -= 1 }
         await audioChangeTask?.value
@@ -596,6 +697,7 @@ final class CaptureCoordinator {
     }
 
     func terminateExternalProcesses() {
+        undoCenter.commitPending()
         llamaManager?.terminateImmediately()
         rollingLlamaManager?.terminateImmediately()
     }
@@ -1145,14 +1247,25 @@ final class CaptureCoordinator {
     }
 
     func generateInsight(_ configuration: InsightConfiguration, summary: Bool = false) {
-        generateInsights(configuration: configuration, summary: summary)
+        generateInsights(configuration: configuration, summary: summary, includeSummaryInBatch: false)
     }
 
     func generateAllInsights() {
-        generateInsights(configuration: nil, summary: false)
+        generateInsights(configuration: nil, summary: false, includeSummaryInBatch: false)
     }
 
-    private func generateInsights(configuration: InsightConfiguration?, summary: Bool) {
+    /// Primary inspector CTA: on Ended meetings runs both Meeting Insights summary and all custom insights
+    /// in a single cancellable batch; on live/paused meetings runs all custom insights.
+    func generatePrimaryInsights() {
+        guard let record = workspaceRecord else { return }
+        generateInsights(configuration: nil, summary: false, includeSummaryInBatch: record.meetingStatus == .ended)
+    }
+
+    private func generateInsights(
+        configuration: InsightConfiguration?,
+        summary: Bool,
+        includeSummaryInBatch: Bool
+    ) {
         guard let record = workspaceRecord, let insights else { return }
         let isLive = selectedHistoryRecord == nil && record.id == activeRecordID
         let sources = isLive
@@ -1164,7 +1277,13 @@ final class CaptureCoordinator {
             insights.generate(record: record, configuration: configuration, kind: summary ? .summary : .manual,
                               sources: sources, vocabulary: vocabulary, elapsedSeconds: duration)
         } else {
-            insights.generateAll(record: record, sources: sources, vocabulary: vocabulary, elapsedSeconds: duration)
+            insights.generateAll(
+                record: record,
+                sources: sources,
+                vocabulary: vocabulary,
+                elapsedSeconds: duration,
+                includeSummary: includeSummaryInBatch
+            )
         }
     }
 

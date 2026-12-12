@@ -30,7 +30,9 @@ struct SameWaveApp: App {
         .commands {
             SettingsCommands(
                 navigation: delegate.settingsNavigation,
-                floatingSubtitles: delegate.floatingSubtitles
+                floatingSubtitles: delegate.floatingSubtitles,
+                coordinator: delegate.coordinator,
+                aiSettings: delegate.aiSettings
             )
         }
 

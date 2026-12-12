@@ -52,20 +52,44 @@ final class InsightDefinition {
     var orderIndex: Int = 0
     var record: MeetingRecord?
 
-    init(title: String, prompt: String, automaticallyUpdates: Bool = false,
-         scope: InsightScope = .cumulative) {
-        id = UUID()
+    init(id: UUID = UUID(), title: String, prompt: String, automaticallyUpdates: Bool = false,
+         scope: InsightScope = .cumulative, createdAt: Date = Date(), orderIndex: Int = 0) {
+        self.id = id
         self.title = title
         self.prompt = prompt
         self.automaticallyUpdates = automaticallyUpdates
         self.scope = scope.rawValue
-        createdAt = Date()
+        self.createdAt = createdAt
+        self.orderIndex = orderIndex
     }
 
     var configuration: InsightConfiguration {
         InsightConfiguration(id: id, title: title, prompt: prompt,
                              scope: InsightScope(rawValue: scope)!)
     }
+
+    var undoSnapshot: InsightDefinitionSnapshot {
+        InsightDefinitionSnapshot(
+            id: id,
+            title: title,
+            prompt: prompt,
+            automaticallyUpdates: automaticallyUpdates,
+            scope: InsightScope(rawValue: scope) ?? .cumulative,
+            createdAt: createdAt,
+            orderIndex: orderIndex
+        )
+    }
+}
+
+/// Immutable snapshot used to restore a removed meeting insight with identical UUID and order.
+struct InsightDefinitionSnapshot: Equatable, Sendable {
+    let id: UUID
+    let title: String
+    let prompt: String
+    let automaticallyUpdates: Bool
+    let scope: InsightScope
+    let createdAt: Date
+    let orderIndex: Int
 }
 
 struct InsightConfiguration: Codable, Equatable, Sendable {
@@ -168,6 +192,75 @@ extension MeetingHistoryStore {
         try updateWorkspace {
             for (index, definition) in ordered.enumerated() { definition.orderIndex = index }
         }
+    }
+
+    @discardableResult
+    func removeDefinition(_ definition: InsightDefinition, from record: MeetingRecord) throws -> InsightDefinitionSnapshot {
+        let ordered = record.orderedDefinitions
+        let position = ordered.firstIndex(where: { $0.id == definition.id }) ?? definition.orderIndex
+        let snapshot = InsightDefinitionSnapshot(
+            id: definition.id,
+            title: definition.title,
+            prompt: definition.prompt,
+            automaticallyUpdates: definition.automaticallyUpdates,
+            scope: InsightScope(rawValue: definition.scope) ?? .cumulative,
+            createdAt: definition.createdAt,
+            orderIndex: position
+        )
+        try updateWorkspace {
+            record.definitions.removeAll { $0.id == definition.id }
+            context.delete(definition)
+            for (index, remaining) in record.orderedDefinitions.enumerated() {
+                remaining.orderIndex = index
+            }
+        }
+        return snapshot
+    }
+
+    @discardableResult
+    func restoreDefinition(_ snapshot: InsightDefinitionSnapshot, into record: MeetingRecord) throws -> InsightDefinition {
+        guard !record.isDeleted, record.modelContext === context else {
+            throw LLMError.invalidRequest(String(localized: "This meeting is no longer available."))
+        }
+        if let existing = record.definitions.first(where: { $0.id == snapshot.id }) {
+            return existing
+        }
+        var ordered = record.orderedDefinitions
+        let restored = InsightDefinition(
+            id: snapshot.id,
+            title: snapshot.title,
+            prompt: snapshot.prompt,
+            automaticallyUpdates: snapshot.automaticallyUpdates,
+            scope: snapshot.scope,
+            createdAt: snapshot.createdAt,
+            orderIndex: snapshot.orderIndex
+        )
+        let insertionIndex = min(max(0, snapshot.orderIndex), ordered.count)
+        ordered.insert(restored, at: insertionIndex)
+        try updateWorkspace {
+            restored.record = record
+            context.insert(restored)
+            for (index, item) in ordered.enumerated() {
+                item.orderIndex = index
+            }
+        }
+        return restored
+    }
+
+    func renameMeeting(_ record: MeetingRecord, title: String) throws {
+        guard !record.isDeleted, record.modelContext === context else {
+            throw LLMError.invalidRequest(String(localized: "This meeting is no longer available."))
+        }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        try updateWorkspace {
+            record.userTitle = trimmed
+        }
+    }
+
+    func mostRecentRecord(excluding excludedIDs: Set<UUID>) throws -> MeetingRecord? {
+        if excludedIDs.isEmpty { return try mostRecentRecord() }
+        let descriptor = FetchDescriptor<MeetingRecord>(sortBy: [SortDescriptor(\.startedAt, order: .reverse)])
+        return try context.fetch(descriptor).first { !excludedIDs.contains($0.id) }
     }
 
     @discardableResult
