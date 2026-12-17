@@ -1548,6 +1548,306 @@ final class MainViewRenderingTests: XCTestCase {
             },
             size: floatSize, filename: "floating-locked.png", appearance: .darkAqua
         )
+
+        // Bottom floating docks with floating subtitles visible / locked (Light + Dark)
+        defer { floating.close() }
+        for (tag, appName) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            await coordinator.loadSession(draft)
+            floating.show()
+            floating.setClickThrough(true)
+            try await dumpAudit(
+                ZStack(alignment: .bottom) {
+                    SameWaveColors.canvas
+                    MeetingControlDock(coordinator: coordinator)
+                        .environment(floating)
+                        .padding(.bottom, 22)
+                },
+                size: NSSize(width: 560, height: 92),
+                filename: "audit-dock-draft-locked-\(tag)-\(localeTag).png",
+                appearance: appName
+            )
+
+            await coordinator.loadSession(liveRecord)
+            coordinator.store.upsert(s0); coordinator.store.upsert(s1); coordinator.store.upsert(s2)
+            floating.show()
+            floating.setClickThrough(true)
+            try await dumpAudit(
+                ZStack(alignment: .bottom) {
+                    SameWaveColors.canvas
+                    MeetingControlDock(coordinator: coordinator)
+                        .environment(floating)
+                        .padding(.bottom, 22)
+                },
+                size: NSSize(width: 680, height: 92),
+                filename: "audit-dock-live-locked-\(tag)-\(localeTag).png",
+                appearance: appName
+            )
+
+            await coordinator.openHistory(ended)
+            floating.show()
+            floating.setClickThrough(false)
+            try await dumpAudit(
+                ZStack(alignment: .bottom) {
+                    SameWaveColors.canvas
+                    EndedMeetingDock(coordinator: coordinator, record: ended, canSearchTranscript: true)
+                        .environment(aiSettings)
+                        .environment(navigation)
+                        .environment(floating)
+                        .padding(.bottom, 22)
+                },
+                size: NSSize(width: 520, height: 92),
+                filename: "audit-dock-ended-visible-\(tag)-\(localeTag).png",
+                appearance: appName
+            )
+
+            floating.setClickThrough(true)
+            try await dumpAudit(
+                ZStack(alignment: .bottom) {
+                    SameWaveColors.canvas
+                    EndedMeetingDock(coordinator: coordinator, record: ended, canSearchTranscript: true)
+                        .environment(aiSettings)
+                        .environment(navigation)
+                        .environment(floating)
+                        .padding(.bottom, 22)
+                },
+                size: NSSize(width: 520, height: 92),
+                filename: "audit-dock-ended-locked-\(tag)-\(localeTag).png",
+                appearance: appName
+            )
+            floating.hide()
+        }
+    }
+
+    func testFloatingSubtitleDockControlsAutoHideAndUnlockLightAndDark() async throws {
+        let defaults = Phase2Fixture.defaults(self)
+        let settings = EngineSettings(defaults: defaults)
+        let aiSettings = AISettings(defaults: defaults, initialAPIKey: "test-key")
+        let vocabSettings = SpeechVocabularySettings(defaults: defaults)
+        let history = try Phase2Fixture.history()
+        let coordinator = CaptureCoordinator(
+            speechVocabularySettings: vocabSettings,
+            engineSettings: settings,
+            defaults: defaults
+        )
+        coordinator.history = history
+        let navigation = Phase2Fixture.settingsNavigation(aiSettings, defaults: defaults)
+        let floating = FloatingSubtitlePanelController(
+            coordinator: coordinator,
+            settings: settings,
+            onShowMainWindow: {}
+        )
+        defer { floating.close() }
+
+        let draft = try history.createDraft(translateToChinese: true)
+        let endedA = try history.createDraft(translateToChinese: false)
+        var s0 = Section(id: 0, speaker: .mine)
+        s0.committedSource = ["First ended meeting."]
+        try history.finish(endedA, sections: [s0], endedAt: .now)
+        let endedB = try history.createDraft(translateToChinese: false)
+        try history.finish(endedB, sections: [s0], endedAt: .now)
+
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        let screenUnlocked = session?["CGSSessionScreenIsLocked"] as? Bool != true
+        let previousValidate = validatesAccessibility
+        validatesAccessibility = screenUnlocked
+        defer { validatesAccessibility = previousValidate }
+
+        func findAccessibleElement(id: String, in roots: [Any]) -> (any NSAccessibilityProtocol)? {
+            var visited = Set<ObjectIdentifier>()
+            func walk(_ value: Any) -> (any NSAccessibilityProtocol)? {
+                guard let element = value as? any NSAccessibilityProtocol,
+                      visited.insert(ObjectIdentifier(element)).inserted else { return nil }
+                if element.accessibilityIdentifier() == id { return element }
+                for child in element.accessibilityChildren() ?? [] {
+                    if let match = walk(child) { return match }
+                }
+                return nil
+            }
+            for root in roots {
+                if let match = walk(root) { return match }
+            }
+            return nil
+        }
+
+        // 1. MeetingControlDock: unlock icon visible iff floating subtitles visible & locked; clicking unlocks.
+        await coordinator.loadSession(draft)
+        for (theme, appearanceName) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            let appearance = NSAppearance(named: appearanceName)
+            floating.hide()
+            try await render(
+                MeetingControlDock(coordinator: coordinator).environment(floating).padding(.top, 12),
+                size: NSSize(width: 560, height: 84),
+                name: "floating-dock-draft-hidden-\(theme)",
+                absentLabels: ["⌘", "⇧"],
+                appearance: appearance,
+                expectedAccessibilityIDs: ["meeting.floatingSubtitles"],
+                absentAccessibilityIDs: ["meeting.unlockFloatingSubtitles"]
+            )
+
+            floating.show()
+            floating.setClickThrough(false)
+            try await render(
+                MeetingControlDock(coordinator: coordinator).environment(floating).padding(.top, 12),
+                size: NSSize(width: 560, height: 84),
+                name: "floating-dock-draft-unlocked-\(theme)",
+                absentLabels: ["⌘", "⇧"],
+                appearance: appearance,
+                expectedAccessibilityIDs: ["meeting.floatingSubtitles"],
+                absentAccessibilityIDs: ["meeting.unlockFloatingSubtitles"]
+            )
+
+            floating.setClickThrough(true)
+            try await render(
+                MeetingControlDock(coordinator: coordinator).environment(floating).padding(.top, 12),
+                size: NSSize(width: 560, height: 84),
+                name: "floating-dock-draft-locked-\(theme)",
+                absentLabels: ["⌘", "⇧"],
+                appearance: appearance,
+                expectedAccessibilityIDs: ["meeting.floatingSubtitles", "meeting.unlockFloatingSubtitles"]
+            )
+            floating.hide()
+        }
+
+        // 2. EndedMeetingDock: hidden when panel hidden; close button when visible; unlock button when visible & locked.
+        await coordinator.openHistory(endedA)
+        for (theme, appearanceName) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            let appearance = NSAppearance(named: appearanceName)
+            floating.hide()
+            try await render(
+                EndedMeetingDock(coordinator: coordinator, record: endedA, canSearchTranscript: true)
+                    .environment(aiSettings).environment(navigation).environment(floating).padding(.top, 12),
+                size: NSSize(width: 520, height: 84),
+                name: "floating-ended-dock-hidden-\(theme)",
+                absentLabels: ["⌘", "⇧"],
+                appearance: appearance,
+                expectedAccessibilityIDs: ["stage.endedDock", "stage.setupButton"],
+                absentAccessibilityIDs: ["stage.endedFloatingSubtitles", "stage.endedUnlockFloatingSubtitles"]
+            )
+
+            floating.show()
+            floating.setClickThrough(false)
+            try await render(
+                EndedMeetingDock(coordinator: coordinator, record: endedA, canSearchTranscript: true)
+                    .environment(aiSettings).environment(navigation).environment(floating).padding(.top, 12),
+                size: NSSize(width: 520, height: 84),
+                name: "floating-ended-dock-visible-\(theme)",
+                absentLabels: ["⌘", "⇧"],
+                appearance: appearance,
+                expectedAccessibilityIDs: ["stage.endedDock", "stage.endedFloatingSubtitles"],
+                absentAccessibilityIDs: ["stage.endedUnlockFloatingSubtitles"]
+            )
+
+            floating.setClickThrough(true)
+            try await render(
+                EndedMeetingDock(coordinator: coordinator, record: endedA, canSearchTranscript: true)
+                    .environment(aiSettings).environment(navigation).environment(floating).padding(.top, 12),
+                size: NSSize(width: 520, height: 84),
+                name: "floating-ended-dock-locked-\(theme)",
+                absentLabels: ["⌘", "⇧"],
+                appearance: appearance,
+                expectedAccessibilityIDs: ["stage.endedDock", "stage.endedFloatingSubtitles", "stage.endedUnlockFloatingSubtitles"]
+            )
+            floating.hide()
+        }
+
+        // 3. Interactive click checks on native accessible buttons (when WindowServer is unlocked)
+        if screenUnlocked {
+            await coordinator.loadSession(draft)
+            floating.show()
+            floating.setClickThrough(true)
+            let draftHost = NSHostingView(
+                rootView: MeetingControlDock(coordinator: coordinator)
+                    .environment(floating)
+                    .frame(width: 560, height: 84)
+            )
+            draftHost.sizingOptions = []
+            let draftWindow = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 560, height: 84),
+                styleMask: [.titled, .closable], backing: .buffered, defer: false
+            )
+            draftWindow.isReleasedWhenClosed = false
+            draftWindow.contentView = draftHost
+            draftWindow.orderFront(nil)
+            defer { draftWindow.close() }
+            await Task.yield()
+            draftHost.layoutSubtreeIfNeeded()
+            let unlockButton = try XCTUnwrap(findAccessibleElement(id: "meeting.unlockFloatingSubtitles", in: [draftWindow, draftHost]))
+            XCTAssertEqual(unlockButton.accessibilityLabel(), String(localized: "Unlock Floating Subtitles"))
+            XCTAssertTrue(unlockButton.accessibilityPerformPress())
+            await Task.yield()
+            XCTAssertFalse(floating.settings.overlayClickThrough, "Pressing meeting.unlockFloatingSubtitles must unlock click-through")
+            XCTAssertTrue(floating.isVisible, "Unlocking must keep floating subtitles visible")
+
+            await coordinator.openHistory(endedA)
+            floating.setClickThrough(true)
+            let endedHost = NSHostingView(
+                rootView: EndedMeetingDock(coordinator: coordinator, record: endedA, canSearchTranscript: true)
+                    .environment(aiSettings).environment(navigation).environment(floating)
+                    .frame(width: 520, height: 84)
+            )
+            endedHost.sizingOptions = []
+            let endedWindow = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 520, height: 84),
+                styleMask: [.titled, .closable], backing: .buffered, defer: false
+            )
+            endedWindow.isReleasedWhenClosed = false
+            endedWindow.contentView = endedHost
+            endedWindow.orderFront(nil)
+            defer { endedWindow.close() }
+            await Task.yield()
+            endedHost.layoutSubtreeIfNeeded()
+
+            let endedUnlock = try XCTUnwrap(findAccessibleElement(id: "stage.endedUnlockFloatingSubtitles", in: [endedWindow, endedHost]))
+            XCTAssertEqual(endedUnlock.accessibilityLabel(), String(localized: "Unlock Floating Subtitles"))
+            XCTAssertTrue(endedUnlock.accessibilityPerformPress())
+            await Task.yield()
+            XCTAssertFalse(floating.settings.overlayClickThrough, "Pressing stage.endedUnlockFloatingSubtitles must unlock click-through")
+            XCTAssertTrue(floating.isVisible)
+
+            let endedClose = try XCTUnwrap(findAccessibleElement(id: "stage.endedFloatingSubtitles", in: [endedWindow, endedHost]))
+            XCTAssertEqual(endedClose.accessibilityLabel(), String(localized: "Hide Floating Subtitles"))
+            XCTAssertTrue(endedClose.accessibilityPerformPress())
+            await Task.yield()
+            XCTAssertFalse(floating.isVisible, "Pressing stage.endedFloatingSubtitles must hide floating subtitles")
+        }
+
+        // 4. End-to-end SwiftUI .onChange auto-hide inside MainView
+        await coordinator.loadSession(draft)
+        let mainHost = NSHostingView(
+            rootView: MainView(coordinator: coordinator)
+                .modelContainer(history.container)
+                .environment(aiSettings)
+                .environment(floating)
+                .environment(navigation)
+                .defaultAppStorage(defaults)
+                .frame(width: 1000, height: 640)
+        )
+        mainHost.sizingOptions = []
+        let mainWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 640),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        mainWindow.isReleasedWhenClosed = false
+        mainWindow.contentView = mainHost
+        mainWindow.orderFront(nil)
+        defer { mainWindow.close() }
+        try await Task.sleep(for: .milliseconds(60))
+
+        // Draft -> Ended A auto-hides & resets click-through lock
+        floating.show()
+        floating.setClickThrough(true)
+        await coordinator.openHistory(endedA)
+        try await Phase2Fixture.waitUntil { !floating.isVisible }
+        XCTAssertFalse(floating.settings.overlayClickThrough)
+
+        // Manual show() while staying on Ended A is NOT blocked
+        floating.show()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertTrue(floating.isVisible)
+
+        // Ended A -> Ended B auto-hides
+        await coordinator.openHistory(endedB)
+        try await Phase2Fixture.waitUntil { !floating.isVisible }
     }
 
     private func render<V: View>(_ view: V, size: NSSize, name: String,
