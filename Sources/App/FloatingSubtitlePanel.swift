@@ -24,6 +24,9 @@ final class FloatingSubtitlePanelController {
         self.coordinator = coordinator
         self.settings = settings
         self.onShowMainWindow = onShowMainWindow
+        if !isVisible && settings.overlayClickThrough {
+            settings.overlayClickThrough = false
+        }
     }
 
     func toggle() {
@@ -48,6 +51,10 @@ final class FloatingSubtitlePanelController {
         panel?.orderOut(nil)
         isVisible = false
         removeKeyMonitors()
+        if settings.overlayClickThrough {
+            settings.overlayClickThrough = false
+            applyNonSharingWindowBehavior()
+        }
     }
 
     func close() {
@@ -79,6 +86,10 @@ final class FloatingSubtitlePanelController {
 
     var panelFrameAutosaveName: NSWindow.FrameAutosaveName? {
         panel?.frameAutosaveName
+    }
+
+    var panelIgnoresMouseEvents: Bool? {
+        panel?.ignoresMouseEvents
     }
 
     func applyWindowBehavior() {

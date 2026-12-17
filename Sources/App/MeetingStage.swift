@@ -1,5 +1,34 @@
 import SwiftUI
 
+enum FloatingSubtitleWorkspaceMode: Equatable {
+    case activeOrDraft
+    case ended(UUID)
+    case empty
+
+    init(selectedRecord: MeetingRecord?, workspaceRecord: MeetingRecord?, isRunning: Bool) {
+        if let selectedRecord, !isRunning {
+            self = .ended(selectedRecord.id)
+        } else if selectedRecord == nil && workspaceRecord == nil && !isRunning {
+            self = .empty
+        } else {
+            self = .activeOrDraft
+        }
+    }
+}
+
+func shouldAutoHideFloatingSubtitles(
+    from oldMode: FloatingSubtitleWorkspaceMode,
+    to newMode: FloatingSubtitleWorkspaceMode
+) -> Bool {
+    guard newMode != oldMode else { return false }
+    switch newMode {
+    case .ended, .empty:
+        return true
+    case .activeOrDraft:
+        return false
+    }
+}
+
 struct MeetingStage: View {
     let coordinator: CaptureCoordinator
     @Binding var sidebarOpen: Bool
@@ -7,9 +36,18 @@ struct MeetingStage: View {
     @Binding var selectedRecord: MeetingRecord?
     @State private var dismissedRefinementErrorRecordID: UUID?
     @Environment(AISettings.self) private var aiSettings
+    @Environment(FloatingSubtitlePanelController.self) private var floatingSubtitles: FloatingSubtitlePanelController?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var searchState: TranscriptSearchState { coordinator.uiState.transcriptSearch }
+
+    private var floatingSubtitleWorkspaceMode: FloatingSubtitleWorkspaceMode {
+        FloatingSubtitleWorkspaceMode(
+            selectedRecord: selectedRecord,
+            workspaceRecord: coordinator.workspaceRecord,
+            isRunning: coordinator.isRunning
+        )
+    }
 
     private var canShowTranscriptSearch: Bool {
         if let record = selectedRecord { return !record.lines.isEmpty }
@@ -157,6 +195,13 @@ struct MeetingStage: View {
         .onChange(of: selectedRecord?.refinedAt) { _, _ in coordinator.uiState.showEndedRefined = true }
         .onChange(of: coordinator.uiState.isTranscriptSearchPresented) { _, open in
             if !open { searchState.reset() }
+        }
+        .onChange(of: floatingSubtitleWorkspaceMode) { oldMode, newMode in
+            if shouldAutoHideFloatingSubtitles(from: oldMode, to: newMode),
+               let floatingSubtitles,
+               floatingSubtitles.isVisible {
+                floatingSubtitles.hide()
+            }
         }
     }
 
@@ -470,6 +515,28 @@ private struct DockActionIconButton: View {
     }
 }
 
+private struct DockUnlockFloatingSubtitlesButton: View {
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "lock.open.fill")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(SameWaveColors.warning)
+                .frame(width: 30, height: 30)
+                .background(
+                    Circle().fill(SameWaveColors.warning.opacity(isHovered ? 0.24 : 0.16))
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(String(localized: "Unlock Floating Subtitles"))
+        .accessibilityLabel(String(localized: "Unlock Floating Subtitles"))
+    }
+}
+
 private struct FloatingDockChrome<S: InsettableShape>: ViewModifier {
     let shape: S
     var horizontalPadding: CGFloat = 8
@@ -500,6 +567,7 @@ struct EndedMeetingDock: View {
     let canSearchTranscript: Bool
     @Environment(AISettings.self) private var aiSettings
     @Environment(SettingsNavigation.self) private var settingsNavigation
+    @Environment(FloatingSubtitlePanelController.self) private var floatingSubtitles: FloatingSubtitlePanelController?
 
     private var refinement: MeetingRefinementController? {
         coordinator.refinements[record.id]
@@ -510,7 +578,7 @@ struct EndedMeetingDock: View {
     }
 
     private var hasMultipleControls: Bool {
-        showsRefinedPicker || !record.lines.isEmpty
+        showsRefinedPicker || !record.lines.isEmpty || floatingSubtitles?.isVisible == true
     }
 
     var body: some View {
@@ -566,6 +634,27 @@ struct EndedMeetingDock: View {
                     TranscriptExporter.exportRecord(record)
                 }
                 .accessibilityIdentifier("stage.exportButton")
+            }
+
+            if let floatingSubtitles, floatingSubtitles.isVisible {
+                dockDivider
+
+                DockActionIconButton(
+                    systemName: "pip.fill",
+                    label: String(localized: "Hide Floating Subtitles"),
+                    help: String(localized: "Hide Floating Subtitles"),
+                    active: true
+                ) {
+                    floatingSubtitles.hide()
+                }
+                .accessibilityIdentifier("stage.endedFloatingSubtitles")
+
+                if floatingSubtitles.settings.overlayClickThrough {
+                    DockUnlockFloatingSubtitlesButton {
+                        floatingSubtitles.setClickThrough(false)
+                    }
+                    .accessibilityIdentifier("stage.endedUnlockFloatingSubtitles")
+                }
             }
         }
         .fixedSize()
@@ -783,6 +872,13 @@ struct MeetingControlDock: View {
                     floatingSubtitles.toggle()
                 }
                 .accessibilityIdentifier("meeting.floatingSubtitles")
+
+                if floatingSubtitles.isVisible && floatingSubtitles.settings.overlayClickThrough {
+                    DockUnlockFloatingSubtitlesButton {
+                        floatingSubtitles.setClickThrough(false)
+                    }
+                    .accessibilityIdentifier("meeting.unlockFloatingSubtitles")
+                }
             }
         }
         .fixedSize()

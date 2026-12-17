@@ -240,4 +240,93 @@ final class UICraftOverhaulTests: XCTestCase {
         XCTAssertEqual(record.userTitle, "Q4 Launch Readiness")
         XCTAssertEqual(try history.record(id: record.id)?.userTitle, "Q4 Launch Readiness")
     }
+
+    // MARK: - Floating Subtitle Lock/Unlock & Auto-Hide Transitions
+
+    func testFloatingSubtitleControllerResetsClickThroughOnInitAndHide() {
+        let defaults = Phase2Fixture.defaults(self)
+        let settings = EngineSettings(defaults: defaults)
+        settings.overlayClickThrough = true
+
+        let coordinator = CaptureCoordinator(
+            speechVocabularySettings: SpeechVocabularySettings(defaults: defaults),
+            engineSettings: settings,
+            defaults: defaults
+        )
+        let controller = FloatingSubtitlePanelController(
+            coordinator: coordinator,
+            settings: settings,
+            onShowMainWindow: {}
+        )
+        defer { controller.close() }
+
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertFalse(settings.overlayClickThrough, "Init must clear a stale persisted click-through lock while hidden")
+
+        controller.show()
+        controller.setClickThrough(true)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertTrue(settings.overlayClickThrough)
+        XCTAssertEqual(controller.panelIgnoresMouseEvents, true)
+
+        controller.hide()
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertFalse(settings.overlayClickThrough, "Hiding floating subtitles must reset click-through to unlocked")
+        XCTAssertEqual(controller.panelIgnoresMouseEvents, false)
+
+        controller.show()
+        controller.setClickThrough(true)
+        controller.close()
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertFalse(settings.overlayClickThrough, "Closing floating subtitles must reset click-through to unlocked")
+    }
+
+    func testFloatingSubtitleWorkspaceModeAndAutoHideTransitions() throws {
+        let history = try Phase2Fixture.history()
+        let draft = try history.createDraft(translateToChinese: false)
+        let endedA = try history.createDraft(translateToChinese: false)
+        try history.finish(endedA, sections: [], endedAt: .now)
+        let endedB = try history.createDraft(translateToChinese: false)
+        try history.finish(endedB, sections: [], endedAt: .now)
+
+        XCTAssertEqual(
+            FloatingSubtitleWorkspaceMode(selectedRecord: nil, workspaceRecord: draft, isRunning: false),
+            .activeOrDraft
+        )
+        XCTAssertEqual(
+            FloatingSubtitleWorkspaceMode(selectedRecord: nil, workspaceRecord: draft, isRunning: true),
+            .activeOrDraft
+        )
+        XCTAssertEqual(
+            FloatingSubtitleWorkspaceMode(selectedRecord: endedA, workspaceRecord: endedA, isRunning: true),
+            .activeOrDraft,
+            "Active capture takes precedence while running"
+        )
+        XCTAssertEqual(
+            FloatingSubtitleWorkspaceMode(selectedRecord: endedA, workspaceRecord: endedA, isRunning: false),
+            .ended(endedA.id)
+        )
+        XCTAssertEqual(
+            FloatingSubtitleWorkspaceMode(selectedRecord: nil, workspaceRecord: nil, isRunning: false),
+            .empty
+        )
+
+        // Draft/Recording/Paused -> Ended (including stop() finishing into Ended)
+        XCTAssertTrue(shouldAutoHideFloatingSubtitles(from: .activeOrDraft, to: .ended(endedA.id)))
+        // Ended A -> Ended B
+        XCTAssertTrue(shouldAutoHideFloatingSubtitles(from: .ended(endedA.id), to: .ended(endedB.id)))
+        // Active/Draft -> Empty (deleting last meeting)
+        XCTAssertTrue(shouldAutoHideFloatingSubtitles(from: .activeOrDraft, to: .empty))
+        // Ended -> Empty
+        XCTAssertTrue(shouldAutoHideFloatingSubtitles(from: .ended(endedA.id), to: .empty))
+
+        // Staying on Ended (e.g. explicit manual show() via menu or shortcut) must NOT auto-hide
+        XCTAssertFalse(shouldAutoHideFloatingSubtitles(from: .ended(endedA.id), to: .ended(endedA.id)))
+        // Staying on Empty must NOT auto-hide
+        XCTAssertFalse(shouldAutoHideFloatingSubtitles(from: .empty, to: .empty))
+        // Returning to Draft/Active from Ended or Empty must NOT auto-hide
+        XCTAssertFalse(shouldAutoHideFloatingSubtitles(from: .ended(endedA.id), to: .activeOrDraft))
+        XCTAssertFalse(shouldAutoHideFloatingSubtitles(from: .empty, to: .activeOrDraft))
+        XCTAssertFalse(shouldAutoHideFloatingSubtitles(from: .activeOrDraft, to: .activeOrDraft))
+    }
 }
